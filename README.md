@@ -29,8 +29,8 @@ code.
     <td>
       <b>1. Get the search model once.</b><br>
       The library opens straight away, grouped by month. A card offers a one-time download of
-      EmbeddingGemma 2 (about 390 MB, or 485 MB with sound search). If the phone has Android's
-      own copy, nothing is downloaded. From then on everything runs offline, and the app starts
+      EmbeddingGemma 2 (about 485 MB): one model that handles pictures, sound and video. If the
+      phone has Android's own copy, nothing is downloaded. From then on everything runs offline, and the app starts
       indexing photos newest first. The circular badge on each tile shows it's still queued.
     </td>
   </tr>
@@ -96,14 +96,19 @@ Text works the same way: long-press words in a photo to select them, then copy.
 - **Search inside videos**: frames are embedded into the same space as photos, so a text search
   can land on a video *at the moment* that matched. The scrubber shows a tick at every matching
   moment, and tapping near one snaps to it.
-- **Search what's heard** (opt-in): with the audio-capable model, the soundtrack is embedded too,
-  so "dog barking" or "applause" finds the moment it was heard. Asked once before the first
-  model download, since the answer decides which model file to fetch; changeable in Settings.
+- **Search what's seen and heard together** (opt-in): the soundtrack is embedded too, so "dog
+  barking" or "applause" finds the moment it was heard. EmbeddingGemma 2 takes video as frames
+  and sound in one input, so each 5-second stretch is embedded as a clip (two of its frames
+  plus its audio) and gets one vector for what it looks and sounds like. The downloaded model
+  always hears, so turning this on or off in Settings downloads nothing and re-indexes no
+  photos; it only decides whether videos get these clip vectors. It's asked once before the
+  first download, because Android's own copy can't hear: with it on, Auto uses the downloaded
+  model instead.
 
 ### AI search
-- **Text search** across the whole library with **EmbeddingGemma 2** (text + vision, 440M).
-  Text and images share one vector space, so a single nearest-neighbour index answers typed
-  queries and "more like this photo".
+- **Text search** across the whole library with **EmbeddingGemma 2** (740M: text, images,
+  audio and video). Everything shares one vector space, so a single nearest-neighbour index
+  answers typed queries, "more like this photo" and moments inside videos.
 - **Similar photos** from any photo (viewer, peek or search results).
 - **Circle to search**: draw a loop, scribble or tap over anything in a photo. MediaPipe's
   **MagicTouch** interactive segmenter lifts that object out, the rest dims, and the cutout is
@@ -165,11 +170,15 @@ saves the search index to a folder you pick, and restores it after a reinstall o
 EmbeddingGemma 2 can come from two places:
 - **Android's own copy** through ML Kit GenAI on AICore: no app download, updated by the
   system, NPU-accelerated where available. Only on supported phones.
-- **Bundled LiteRT-LM file** (~390 MB, Apache 2.0, from Hugging Face
-  `litert-community/embeddinggemma-2-text-vision-440m-litert-lm`), run through MediaPipe's
-  UniversalEmbedder. Works on any phone. Two variants: text + vision (~390 MB) by default, or
-  text + vision + audio (~485 MB) when sound search is on. Android's copy has no audio encoder,
-  so sound search always uses the bundled file.
+- **Downloaded LiteRT-LM file** (~485 MB, Apache 2.0, from Hugging Face
+  [`litert-community/embeddinggemma-2-740m-litert-lm`](https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm)),
+  run through MediaPipe's UniversalEmbedder. Works on any phone. It's the one model for
+  everything: text, images, sound and video. Android's copy has no audio encoder, so sound
+  search always uses the downloaded file.
+
+Earlier versions downloaded a smaller text + image model (`embeddinggemma-2-text-vision-440m`)
+when sounds were off. Phones that still have it keep searching with it while the 740M model
+downloads in the background, then the old file is deleted.
 
 The default (**Auto**) uses Android's model when available, otherwise the bundled one. Vectors
 are tagged with the model that made them; switching models re-queues only the photos the new
@@ -202,7 +211,7 @@ app/src/main/java/com/lucrativeworm/seekframe/
 ├── MainActivity.kt        Root composable, permissions, back stack (Viewing / Circling / Configuring)
 ├── data/
 │   ├── Entities.kt        ObjectBox entities: Photo (photos + videos), Folder, and the two
-│   │                      HNSW-indexed vector boxes PhotoVector and VideoMoment (frame/sound spans)
+│   │                      HNSW-indexed vector boxes PhotoVector and VideoMoment (frame/clip spans)
 │   ├── Db.kt              BoxStore setup, Query → Flow helper
 │   ├── MediaLibrary.kt    MediaStore → ObjectBox mirror and change observer
 │   ├── FolderLibrary.kt   SAF folder sources, sync, de-dupe, delete
@@ -211,12 +220,13 @@ app/src/main/java/com/lucrativeworm/seekframe/
 │   ├── PhotoDetails.kt    EXIF / metadata loader for the details panel
 │   └── LinkPreview.kt     On-tap link preview for QR codes
 ├── ml/
-│   ├── ModelStore.kt      Picks/downloads EmbeddingGemma 2 (system or bundled vision/audio
-│   │                      variant, resumable) and holds the sound-search choice
+│   ├── ModelStore.kt      Picks/downloads EmbeddingGemma 2 (system or the downloaded 740M
+│   │                      file, resumable) and holds the sound-search choice
 │   ├── SystemModel.kt     ML Kit GenAI Embeddings on AICore
 │   ├── Embedder.kt        Thread-safe, fair-mutex wrapper over either model
 │   ├── Indexer.kt         Pending-item pass with thermal/interaction throttling
-│   ├── VideoIndexer.kt    Video → VideoMoments: changed frames and non-silent sound, resumable
+│   ├── VideoIndexer.kt    Video → VideoMoments: changed frames, and non-silent stretches as
+│   │                      frames + sound clips, resumable
 │   ├── SearchEngine.kt    Text, similar-photo and image queries over photos and video moments
 │   ├── Images.kt          Bounded ARGB_8888 decode shared by the ML pipelines
 │   ├── Segmenter.kt       MagicTouch interactive segmenter
@@ -265,7 +275,7 @@ Open the project in Android Studio and run the `app` configuration, or:
   development, push the file to the device:
 
 ```bash
-adb push embeddinggemma-2-text-vision-440m.litertlm /data/local/tmp/aigallery/
+adb push embeddinggemma-2-740m.litertlm /data/local/tmp/aigallery/
 ```
 
 - Model files (`.litertlm`, `.tflite`, `.task`) are stored uncompressed in the APK.
