@@ -179,7 +179,7 @@ class Indexer(
      */
     fun forgetSounds() {
         store.runInTx {
-            moments.query(VideoMoment_.kind.equal(MomentKind.SOUND.toLong())).build().use { it.remove() }
+            moments.query(VideoMoment_.kind.notEqual(MomentKind.FRAME.toLong())).build().use { it.remove() }
             audioTexts.removeAll()
             val videos = photos.query(Videos.video()).build().use { it.find() }
             videos.forEach {
@@ -363,16 +363,19 @@ class Indexer(
     private suspend fun indexVideoSound(video: Photo) {
         try {
             if (video.soundDoneMs == 0L) {
-                moments.query(VideoMoment_.photoId.equal(video.id).and(VideoMoment_.kind.equal(MomentKind.SOUND.toLong())))
+                moments.query(VideoMoment_.photoId.equal(video.id).and(VideoMoment_.kind.notEqual(MomentKind.FRAME.toLong())))
                     .build().use { it.remove() }
             }
-            val resume = if (video.soundDoneMs > 0) lastMoment(video.id, MomentKind.SOUND) else null
+            val resume = if (video.soundDoneMs > 0) lastMoment(video.id, MomentKind.CLIP) ?: lastMoment(video.id, MomentKind.SOUND) else null
             videoIndexer.indexSound(
                 video, resume,
                 pace = ::pace,
-                embed = { samples, rate ->
+                // The model takes video as frames and audio together: embed each window as a clip.
+                withFrames = true,
+                embed = { samples, rate, frames ->
                     val started = SystemClock.uptimeMillis()
-                    embedder.embedAudioTagged(samples, rate)
+                    (if (frames.isEmpty()) embedder.embedAudioTagged(samples, rate)
+                    else embedder.embedClipTagged(frames, samples, rate))
                         .also { lastWorkMs = SystemClock.uptimeMillis() - started }
                 },
                 commit = { list, doneMs ->

@@ -150,6 +150,8 @@ class SearchEngine @Inject constructor(
                 .use { it.findWithScores() }
                 .forEach { if (it.get().photoId !in exclude) pictures += Match(it.get().photoId, 1f - it.score.toFloat(), null, false) }
             pictures += momentMatches(vector, MomentKind.FRAME, exclude)
+            // Clips are frames and sound in one vector; the frames put them on the pictures' scale.
+            pictures += momentMatches(vector, MomentKind.CLIP, exclude)
             val heard = if (sounds) momentMatches(vector, MomentKind.SOUND, exclude) else emptyList()
 
             // Cosine distance -> similarity. Cross-modal scores are low in absolute terms, so we
