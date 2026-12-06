@@ -147,7 +147,7 @@ object IndexBackup {
                     else -> {
                         replaced += target.id
                         pendingVectors += PhotoVector(photoId = target.id, vector = e.vector, model = e.model)
-                        val keep = e.moments.filter { keepSounds || it.kind != MomentKind.SOUND }
+                        val keep = e.moments.filter { keepSounds || it.kind == MomentKind.FRAME }
                         keep.forEach { it.photoId = target.id }
                         pendingMoments += keep
                         target.indexState = IndexState.DONE

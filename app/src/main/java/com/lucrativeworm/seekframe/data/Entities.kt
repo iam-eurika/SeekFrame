@@ -160,6 +160,12 @@ data class AudioText(
 object MomentKind {
     const val FRAME = 0
     const val SOUND = 1
+    /**
+     * A stretch of video as the model sees and hears it at once: a few frames and that stretch's
+     * audio, interleaved into one input, so one vector covers both. Written by the sound pass in
+     * place of [SOUND] when the model can take mixed input; counts as a soundtrack moment.
+     */
+    const val CLIP = 2
 }
 
 /** Forgets everything search knows about these photos/videos. Call inside a transaction. */

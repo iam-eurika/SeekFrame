@@ -23,7 +23,7 @@ import kotlin.math.sqrt
 
 /**
  * Turns one video into [VideoMoment]s: what it shows ([indexFrames]) and, when the model has an
- * audio encoder, what it sounds like ([indexSound]). Embedding is the expensive part, so both
+ * audio encoder, what it sounds like ([indexSound]), or both at once as clips. Embedding is the expensive part, so both
  * passes work hard to embed as little as possible:
  *  - frames are sampled cheaply (keyframes, ~1/s) and only embedded when the picture changes,
  *    with a floor of one every [MAX_GAP_MS] so slow pans are still covered;
@@ -125,7 +125,37 @@ class VideoIndexer(private val context: Context) {
         video: Photo,
         resumeFrom: VideoMoment?,
         pace: suspend () -> Unit,
-        embed: suspend (FloatArray, Int) -> Pair<FloatArray, String>,
+        withFrames: Boolean,
+        embed: suspend (samples: FloatArray, rate: Int, frames: List<Bitmap>) -> Pair<FloatArray, String>,
+        commit: Commit,
+    ): Boolean {
+        // With [withFrames], each window is embedded as a clip: a few of its frames plus its audio.
+        val retriever = if (withFrames) runCatching {
+            MediaMetadataRetriever().apply { setDataSource(context, Uri.parse(video.uri)) }
+        }.getOrNull() else null
+        try {
+            return indexSoundWith(video, resumeFrom, pace, retriever, embed, commit)
+        } finally {
+            retriever?.release()
+        }
+    }
+
+    private fun clipFrames(retriever: MediaMetadataRetriever?, startMs: Long): List<Bitmap> {
+        retriever ?: return emptyList()
+        return (0 until CLIP_FRAMES).mapNotNull { i ->
+            val at = startMs + WINDOW_MS * (2 * i + 1) / (2 * CLIP_FRAMES)
+            runCatching {
+                retriever.getScaledFrameAtTime(at * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, THUMB, THUMB)
+            }.getOrNull()
+        }
+    }
+
+    private suspend fun indexSoundWith(
+        video: Photo,
+        resumeFrom: VideoMoment?,
+        pace: suspend () -> Unit,
+        retriever: MediaMetadataRetriever?,
+        embed: suspend (samples: FloatArray, rate: Int, frames: List<Bitmap>) -> Pair<FloatArray, String>,
         commit: Commit,
     ): Boolean {
         val startMs = video.soundDoneMs.coerceAtLeast(0)
@@ -149,13 +179,19 @@ class VideoIndexer(private val context: Context) {
             lastDoneMs = end
             if (!take || rms(window) < SILENCE) return
             pace()
-            val (vector, model) = embed(window.copyOf(), RATE)
+            val frames = clipFrames(retriever, start)
+            val (vector, model) = try {
+                embed(window.copyOf(), RATE, frames)
+            } finally {
+                frames.forEach { it.recycle() }
+            }
+            val kind = if (frames.isEmpty()) MomentKind.SOUND else MomentKind.CLIP
             val prev = current
-            if (prev != null && prev.model == model && prev.endMs >= start - 1 && dot(prev.vector, vector) > SOUND_MERGE) {
+            if (prev != null && prev.model == model && prev.kind == kind && prev.endMs >= start - 1 && dot(prev.vector, vector) > SOUND_MERGE) {
                 prev.endMs = end
                 if (prev !in dirty) dirty += prev
             } else {
-                current = VideoMoment(photoId = video.id, kind = MomentKind.SOUND, startMs = start, endMs = end, vector = vector, model = model)
+                current = VideoMoment(photoId = video.id, kind = kind, startMs = start, endMs = end, vector = vector, model = model)
                     .also { dirty += it }
             }
             if (dirty.size >= COMMIT_EVERY) {
@@ -399,6 +435,8 @@ class VideoIndexer(private val context: Context) {
         /** RMS below this (about -40 dBFS) is treated as silence and not embedded. */
         private const val SILENCE = 0.01f
         private const val SOUND_MERGE = 0.92f
+        /** Frames per [WINDOW_MS] clip, evenly spaced; at 70 vision tokens each. */
+        private const val CLIP_FRAMES = 2
 
         private const val COMMIT_EVERY = 8
         private const val TIMEOUT_US = 10_000L

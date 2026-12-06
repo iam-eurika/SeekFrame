@@ -7,6 +7,8 @@ import android.util.Log
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.components.containers.AudioData
+import com.google.mediapipe.tasks.core.AudioPart
+import com.google.mediapipe.tasks.core.ImagePart
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedder
@@ -180,6 +182,39 @@ class Embedder @Inject constructor(@ApplicationContext private val context: Cont
         } to id
     }
 
+    /**
+     * Embeds a stretch of video the way EmbeddingGemma 2 takes video: its [frames] in order, then
+     * its audio ([samples] at [sampleRate] Hz, mono), interleaved into one input that gives one
+     * vector for what the stretch shows and sounds like together. Background priority. Only works
+     * when [supportsAudio] (the bundled model; Android's copy can't take mixed input).
+     */
+    suspend fun embedClipTagged(frames: List<Bitmap>, samples: FloatArray, sampleRate: Int): Pair<FloatArray, String> {
+        // MediaPipe wants encoded image bytes for mixed input. Encode outside the lock.
+        val images = frames.map { frame ->
+            java.io.ByteArrayOutputStream().use { out ->
+                frame.compress(Bitmap.CompressFormat.JPEG, CLIP_JPEG_QUALITY, out)
+                ImagePart(out.toByteArray())
+            }
+        }
+        return mutex.withLock {
+            val id = checkNotNull(modelId) { "Embedder not loaded" }
+            check(supportsAudio) { "This model has no audio encoder" }
+            val e = checkNotNull(embedder) { "Embedder not loaded" }
+            withContext(inference) {
+                val format = AudioData.AudioDataFormat.builder().setNumOfChannels(1).setSampleRate(sampleRate.toFloat()).build()
+                val audio = AudioData.create(format, samples.size).apply { load(samples) }
+                val tid = android.os.Process.myTid()
+                val before = android.os.Process.getThreadPriority(tid)
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                try {
+                    e.embedContent(images + AudioPart(audio)).embeddings().first().floatEmbedding()
+                } finally {
+                    android.os.Process.setThreadPriority(before)
+                }
+            } to id
+        }
+    }
+
     suspend fun close() = mutex.withLock { closeLocked() }
 
     private fun closeLocked() {
@@ -196,5 +231,6 @@ class Embedder @Inject constructor(@ApplicationContext private val context: Cont
     private companion object {
         const val TAG = "Embedder"
         const val VISION_TOKENS = 70
+        const val CLIP_JPEG_QUALITY = 90
     }
 }
