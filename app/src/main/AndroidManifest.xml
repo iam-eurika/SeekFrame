@@ -85,6 +85,18 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- ML Kit (barcodes, text, GenAI embeddings) and MediaPipe Tasks log usage through Google's
+             datatransport library, whose only way out is the "cct" backend that posts to
+             firebaselogging.googleapis.com. Without it registered, the runtime has nowhere to send
+             and deletes what it queued; the models themselves don't depend on it. -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="merge">
+            <meta-data
+                android:name="backend:com.google.android.datatransport.cct.CctBackendFactory"
+                tools:node="remove" />
+        </service>
     </application>
 
 </manifest>

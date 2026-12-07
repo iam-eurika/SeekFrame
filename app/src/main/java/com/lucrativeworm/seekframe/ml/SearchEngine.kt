@@ -46,12 +46,12 @@ class SearchEngine @Inject constructor(
 
     suspend fun search(query: String): List<Hit> {
         val vector = embedder.embedText(query.trim())
-        return nearest(vector, exclude = emptySet(), band = TEXT_BAND, sounds = true, said = spokenMatches(query, emptySet()))
+        return nearest(vector, exclude = emptySet(), band = embedder.bands.text, sounds = true, said = spokenMatches(query, emptySet()))
     }
 
     suspend fun similarTo(photoId: Long): List<Hit> {
         val vector = storedVector(photoId) ?: return emptyList()
-        return nearest(vector, exclude = setOf(photoId), band = IMAGE_BAND).take(24)
+        return nearest(vector, exclude = setOf(photoId), band = embedder.bands.image).take(24)
     }
 
     /** The indexed vector for a library photo, or null if it hasn't been indexed yet. */
@@ -69,8 +69,8 @@ class SearchEngine @Inject constructor(
         val textVector = if (words.isNotEmpty()) embedder.embedText(words) else null
         return when {
             image == null && textVector == null -> emptyList()
-            image == null -> nearest(textVector!!, exclude, TEXT_BAND, sounds = true, said = spokenMatches(words, exclude))
-            textVector == null -> nearest(image, exclude, IMAGE_BAND)
+            image == null -> nearest(textVector!!, exclude, embedder.bands.text, sounds = true, said = spokenMatches(words, exclude))
+            textVector == null -> nearest(image, exclude, embedder.bands.image)
             else -> fused(image, textVector, exclude)
         }
     }
@@ -94,8 +94,9 @@ class SearchEngine @Inject constructor(
             val scored = pool.map { (id, v) -> val n = normalized(v); Triple(id, dot(iq, n), dot(tq, n)) }
             val bestImage = scored.maxOf { it.second }
             val bestText = scored.maxOf { it.third }
+            val bands = embedder.bands
             val ranked = scored
-                .map { (id, si, st) -> Triple(id, 0.5f * ((si - bestImage) / IMAGE_BAND + (st - bestText) / TEXT_BAND), (si + st) / 2f) }
+                .map { (id, si, st) -> Triple(id, 0.5f * ((si - bestImage) / bands.image + (st - bestText) / bands.text), (si + st) / 2f) }
                 .filter { it.second >= -1f }
                 .sortedByDescending { it.second }
             val byId = photos.get(ranked.map { it.first }).filterNotNull().associateBy { it.id }
@@ -125,7 +126,7 @@ class SearchEngine @Inject constructor(
     /** Photos that look like [image]: a lifted object, a snapped photo, anything. */
     suspend fun searchByImage(image: android.graphics.Bitmap): List<Hit> {
         val vector = embedder.embedImage(image)
-        return nearest(vector, exclude = emptySet(), band = IMAGE_BAND)
+        return nearest(vector, exclude = emptySet(), band = embedder.bands.image)
     }
 
     /** A scored candidate: a photo/video's own vector ([atMs] null) or one moment inside a video. */
@@ -231,8 +232,6 @@ class SearchEngine @Inject constructor(
     private companion object {
         // Upper bound only: the similarity band decides how many actually show.
         const val CANDIDATES = 1000
-        const val TEXT_BAND = 0.11f
-        const val IMAGE_BAND = 0.25f
         // Text-to-audio similarities aren't calibrated against text-to-image ones. The floor keeps
         // the best sound from always surfacing when nothing audible matches. Both need tuning on
         // real libraries.

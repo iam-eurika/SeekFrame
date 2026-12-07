@@ -70,6 +70,7 @@ import com.lucrativeworm.seekframe.ml.SpeechModel
 import com.lucrativeworm.seekframe.ml.SpeechStatus
 import com.lucrativeworm.seekframe.ml.SystemModelStatus
 import com.lucrativeworm.seekframe.ml.BundledModel
+import com.lucrativeworm.seekframe.ml.LiteModel
 import com.lucrativeworm.seekframe.ui.components.Glyph
 import com.lucrativeworm.seekframe.ui.components.GlyphIcon
 import com.lucrativeworm.seekframe.ui.components.IconButton
@@ -96,6 +97,9 @@ class SettingsUiState(
     val modelHears: Boolean = false,
     /** Speech-to-text for spoken words: the choice, what this phone offers, any download. */
     val speech: SpeechStatus = SpeechStatus(),
+    /** This phone can run lite search (arm64), and whether its files are here. */
+    val liteSupported: Boolean = false,
+    val liteDownloaded: Boolean = false,
 )
 
 @Composable
@@ -121,7 +125,11 @@ fun SettingsScreen(
     var open by rememberSaveable { mutableStateOf<Picker?>(null) }
     val close = { open = null }
     val systemOk = state.system != SystemModelStatus.UNSUPPORTED
+    val liteOk = state.liteSupported || state.choice == ModelChoice.LITE
+    // With only the downloaded model possible there's nothing to choose.
+    val canChoose = systemOk || liteOk
     val downloadMb = BundledModel.APPROX_MB
+    val liteMb = LiteModel.APPROX_MB
 
     // Where each section starts in the scrolled content, so the jump bar can scroll to it and
     // light up the one you're reading.
@@ -163,11 +171,14 @@ fun SettingsScreen(
                     Column(track(Section.SEARCH)) {
                         SectionHeader(
                             Section.SEARCH,
-                            if (systemOk) "Search, \"More like this\" and Circle all run on EmbeddingGemma 2, on this phone. Choose where it comes from."
-                            else "Search, \"More like this\" and Circle all run on EmbeddingGemma 2, downloaded to this phone.",
+                            when {
+                                state.choice == ModelChoice.LITE -> "Search, \"More like this\" and Circle run on lite search: a small model reads each picture into words, on this phone."
+                                canChoose -> "Search, \"More like this\" and Circle all run on a model on this phone. Choose which."
+                                else -> "Search, \"More like this\" and Circle all run on EmbeddingGemma 2, downloaded to this phone."
+                            },
                         )
-                        // Without AICore there is only the downloaded model, so there's nothing to choose.
-                        if (systemOk) {
+                        // Without AICore or lite there is only the downloaded model, so there's nothing to choose.
+                        if (canChoose) {
                             Spacer(Modifier.height(16.dp))
                             SettingTile(
                                 glyph = Glyph.Sparkle,
@@ -176,11 +187,13 @@ fun SettingsScreen(
                                     ModelChoice.AUTO -> "Automatic"
                                     ModelChoice.SYSTEM -> "Android system model"
                                     ModelChoice.BUNDLED -> "Downloaded model"
+                                    ModelChoice.LITE -> "Lite search"
                                 },
                                 status = when (state.choice) {
                                     ModelChoice.AUTO -> autoStatus(state)
                                     ModelChoice.SYSTEM -> systemStatus(state.system)
                                     ModelChoice.BUNDLED -> if (state.bundledDownloaded) "Downloaded" else "Not downloaded"
+                                    ModelChoice.LITE -> if (state.liteDownloaded) "Downloaded, can't hear sounds" else "Not downloaded"
                                 },
                                 onClick = { open = Picker.MODEL },
                             )
@@ -333,7 +346,7 @@ fun SettingsScreen(
             }
         }
 
-        OptionSheet(open == Picker.MODEL && systemOk, "Search model", Glyph.Sparkle, onDismiss = close) {
+        OptionSheet(open == Picker.MODEL && canChoose, "Search model", Glyph.Sparkle, onDismiss = close) {
             Option(
                 title = "Automatic",
                 body = "Android's built-in model when this phone has it, otherwise the downloaded one.",
@@ -341,6 +354,7 @@ fun SettingsScreen(
                 selected = state.choice == ModelChoice.AUTO,
                 onClick = { onChoose(ModelChoice.AUTO); close() },
             )
+            if (systemOk || state.choice == ModelChoice.SYSTEM) {
             Spacer(Modifier.height(10.dp))
             Option(
                 title = "Android system model",
@@ -350,6 +364,7 @@ fun SettingsScreen(
                 enabled = systemOk || state.choice == ModelChoice.SYSTEM,
                 onClick = { onChoose(ModelChoice.SYSTEM); close() },
             )
+            }
             Spacer(Modifier.height(10.dp))
             Option(
                 title = "Downloaded model",
@@ -358,6 +373,16 @@ fun SettingsScreen(
                 selected = state.choice == ModelChoice.BUNDLED,
                 onClick = { onChoose(ModelChoice.BUNDLED); close() },
             )
+            if (liteOk) {
+                Spacer(Modifier.height(10.dp))
+                Option(
+                    title = "Lite search",
+                    body = "About $liteMb MB, light enough for any phone. A small model reads each picture into words, text in photos included, and searches those in English, German, French, Spanish, Italian, Dutch or Polish. It can't hear sounds, and \"More like this\" matches what pictures show rather than how they look.",
+                    status = if (state.liteDownloaded) "Downloaded" else "Not downloaded",
+                    selected = state.choice == ModelChoice.LITE,
+                    onClick = { onChoose(ModelChoice.LITE); close() },
+                )
+            }
         }
 
         OptionSheet(open == Picker.SOUNDS, "Sounds in videos", Glyph.Wave, onDismiss = close) {
@@ -638,12 +663,14 @@ private fun autoStatus(s: SettingsUiState): String = when {
     }
     s.activeModel == null -> if (s.model is ModelStore.State.Ready) "Loading the model…" else "Not set up yet"
     s.activeModel.startsWith("mlkit:") -> "Using Android's model"
+    s.activeModel == LiteModel.ID -> "Using lite search"
     else -> "Using the downloaded model"
 }
 
 private fun soundStatus(s: SettingsUiState): String = when {
     s.sounds != true -> if (s.sounds == null) "Not chosen yet" else "Off"
     s.choice == ModelChoice.SYSTEM -> "Android's model can't hear. Choose Automatic or the downloaded model above"
+    s.choice == ModelChoice.LITE -> "Lite search can't hear. Choose Automatic or the downloaded model above"
     s.modelHears -> "On, sounds are being indexed"
     s.fullDownload is ModelStore.State.Downloading -> "Downloading the model that can hear…"
     s.fullModelMissing -> "Needs the model that can hear"
@@ -746,8 +773,11 @@ private fun NeedsAction(
         when (model) {
             is ModelStore.State.Missing -> {
                 Txt(
-                    missingText ?: if (model.target == ModelStore.Target.SYSTEM) "Android will download the model for this phone."
-                    else "The model needs a one-time download.",
+                    missingText ?: when (model.target) {
+                        ModelStore.Target.SYSTEM -> "Android will download the model for this phone."
+                        ModelStore.Target.LITE -> "Lite search needs a one-time download of about ${LiteModel.APPROX_MB} MB."
+                        ModelStore.Target.BUNDLED -> "The model needs a one-time download."
+                    },
                     t.caption, c.inkSoft,
                 )
                 Spacer(Modifier.height(12.dp))

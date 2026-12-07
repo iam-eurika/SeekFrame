@@ -41,6 +41,23 @@ android {
         versionName = appVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        externalNativeBuild {
+            cmake {
+                // Cactus's runtime is built against the NDK's libc++.
+                arguments += "-DANDROID_STL=c++_static"
+            }
+        }
+    }
+
+    // Lite search's native code: the JNI bridge to Cactus (Mirage) and the int8 MiniLM text
+    // encoder. See src/main/cpp/CMakeLists.txt.
+    ndkVersion = "28.2.13676358"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     // One APK per ABI plus a universal one. LiteRT-LM only ships arm64-v8a and x86_64 natives,
@@ -111,6 +128,37 @@ val downloadSegmenterModel by tasks.registering {
     }
 }
 tasks.named("preBuild") { dependsOn(downloadSegmenterModel) }
+
+// Cactus's prebuilt Android runtime (Apache 2.0), for Mirage in lite search. Fetched and checked
+// like the segmenter rather than committed; CMake links it into libseekframe_lite.so.
+val cactusRuntime = layout.projectDirectory.dir("src/main/cpp/cactus/arm64-v8a")
+val downloadCactusRuntime by tasks.registering {
+    val dir = cactusRuntime.asFile
+    val files = mapOf(
+        "libcactus.a" to "c46f6455475f7af2c03490ad4f2723f5fe928c90096e1b23aaec4b00493b59ea",
+        "cactus.h" to "79d1afac0ae2945590b55253de71a69c4e8ac79bd4e7d5d53bafd4ece36bab1b",
+    )
+    outputs.files(files.keys.map { File(dir, it) })
+    onlyIf { files.keys.any { !File(dir, it).exists() } }
+    doLast {
+        dir.mkdirs()
+        for ((name, expected) in files) {
+            val dest = File(dir, name)
+            if (dest.exists()) continue
+            val url = "https://huggingface.co/Cactus-Compute/cactus/resolve/main/releases/4.2.2/android-arm64/$name"
+            val tmp = File(dest.path + ".tmp")
+            URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            val digest = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            if (digest != expected) {
+                tmp.delete()
+                throw GradleException("$name checksum mismatch ($digest)")
+            }
+            tmp.renameTo(dest)
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(downloadCactusRuntime) }
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))

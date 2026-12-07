@@ -163,7 +163,11 @@ class GalleryUiState(
     val search: SearchUi,
     val input: SearchInput,
     val model: ModelStore.State,
-    val indexing: Indexer.Progress,
+    /**
+     * Ticks after every indexed photo. Held as a State and read through [indexing] so only the
+     * composables that show progress recompose, not the screen that builds this object.
+     */
+    private val indexingState: androidx.compose.runtime.State<Indexer.Progress>,
     val mediaAccess: Boolean,
     val folders: List<Folder>,
     val scanning: Set<Long>,
@@ -175,9 +179,20 @@ class GalleryUiState(
     val modelChecked: Boolean = true,
     /** What the library grid is narrowed to and how it's ordered. */
     val filter: LibraryFilter = LibraryFilter(),
-    /** Photos/videos not yet indexed ("synced"), badged in the grid. */
-    val unsynced: Set<Long> = emptySet(),
-)
+    /** Photos/videos not yet indexed ("synced"), badged in the grid. Read lazily, like [indexing]. */
+    private val unsyncedState: androidx.compose.runtime.State<Set<Long>> = androidx.compose.runtime.mutableStateOf(emptySet()),
+    /** Lite search, where this phone can run it: offered on the download card. */
+    val lite: LiteOffer? = null,
+) {
+    val indexing: Indexer.Progress get() = indexingState.value
+    val unsynced: Set<Long> get() = unsyncedState.value
+}
+
+/**
+ * Lite search on the first-run download card. [recommended] on phones with little memory, where
+ * the card leads with it; [chosen] once the user has picked it. [onDownload] picks it and fetches it.
+ */
+class LiteOffer(val recommended: Boolean, val chosen: Boolean, val onDownload: () -> Unit)
 
 /** Everything the "where photos come from" chips can do. */
 class SourceActions(
@@ -699,7 +714,7 @@ private fun LibraryHeader(
             enter = fadeIn() + expandVertically(),
             exit = fadeOut(tween(160)) + shrinkVertically(Motion.glide()),
         ) {
-            ModelCard(model, onDownload, onOpenSettings, Modifier.padding(horizontal = 13.dp).padding(top = 18.dp))
+            ModelCard(model, onDownload, onOpenSettings, state.lite, Modifier.padding(horizontal = 13.dp).padding(top = 18.dp))
         }
     }
 }
@@ -760,7 +775,13 @@ private fun IndexingToggle(
 
 /** The one-time model download, framed as "teach the gallery to see" rather than a settings chore. */
 @Composable
-private fun ModelCard(state: ModelStore.State, onDownload: () -> Unit, onOpenSettings: () -> Unit, modifier: Modifier = Modifier) {
+private fun ModelCard(
+    state: ModelStore.State,
+    onDownload: () -> Unit,
+    onOpenSettings: () -> Unit,
+    lite: LiteOffer?,
+    modifier: Modifier = Modifier,
+) {
     val c = Theme.colors
     val t = Theme.type
     Column(
@@ -780,10 +801,17 @@ private fun ModelCard(state: ModelStore.State, onDownload: () -> Unit, onOpenSet
             is ModelStore.State.Failed -> state.target == ModelStore.Target.SYSTEM
             else -> false
         }
+        // Lead with lite search when it's been picked, or suits this phone and Android has no model.
+        val liteFirst = lite != null && (lite.chosen || (lite.recommended && !system))
+        val fullMb = com.lucrativeworm.seekframe.ml.BundledModel.APPROX_MB
+        val liteMb = com.lucrativeworm.seekframe.ml.LiteModel.APPROX_MB
         Txt(
             when {
                 state == ModelStore.State.Unsupported ->
                     "You chose Android's built-in model, but this phone doesn't have it. Pick another model in Settings to turn search on."
+                liteFirst ->
+                    (if (lite!!.recommended) "Suited to this phone: " else "") +
+                        "lite search, a one-time download of about $liteMb MB. A small model reads each picture into words, text in photos included, and you search them in English, German, French, Spanish, Italian, Dutch or Polish. Your photos never leave this phone."
                 system ->
                     "Android can fetch EmbeddingGemma 2 for this phone, once. After that, search works offline and your photos never leave this phone."
                 else ->
@@ -808,10 +836,30 @@ private fun ModelCard(state: ModelStore.State, onDownload: () -> Unit, onOpenSet
                 is ModelStore.State.Failed -> Column {
                     Txt(s.message, t.caption, c.safelight)
                     Spacer(Modifier.height(10.dp))
-                    PillButton("Try again", onDownload)
+                    PillButton("Try again", if (s.target == ModelStore.Target.LITE && lite != null) lite.onDownload else onDownload)
                 }
                 ModelStore.State.Unsupported -> PillButton("Open settings", onOpenSettings)
-                else -> PillButton("Download", onDownload)
+                else -> Column {
+                    PillButton(
+                        if (liteFirst) "Download lite search" else "Download",
+                        if (liteFirst) lite!!.onDownload else onDownload,
+                    )
+                    // The other model, one tap away: smaller phones may still want sounds, bigger
+                    // ones may want the small download.
+                    if (lite != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            Modifier.fillMaxWidth().squish(pressedScale = 0.97f, onClick = if (liteFirst) onDownload else lite.onDownload)
+                                .padding(vertical = 10.dp),
+                        ) {
+                            Txt(
+                                if (liteFirst) "Or the full model (about $fullMb MB), which also hears what videos sound like"
+                                else "Or lite search (about $liteMb MB), lighter on smaller phones",
+                                t.caption, c.inkSoft,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

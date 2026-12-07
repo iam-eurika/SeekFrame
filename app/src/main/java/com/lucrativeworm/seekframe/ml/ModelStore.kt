@@ -32,6 +32,11 @@ enum class ModelChoice {
     SYSTEM,
     /** Only the bundled LiteRT-LM model. A ~390 MB download that works on any phone. */
     BUNDLED,
+    /**
+     * Lite search ([LiteModel]): Mirage reads each picture into words and a small text encoder
+     * matches them. About 90 MB, light enough for low-end phones; can't hear. arm64 phones only.
+     */
+    LITE,
 }
 
 /**
@@ -52,6 +57,41 @@ object BundledModel {
     const val SHA256 = "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c"
     const val APPROX_MB = 485
     const val URL = "https://huggingface.co/litert-community/$REPO/resolve/main/$FILE_NAME"
+}
+
+/**
+ * Lite search, three files: Cactus's Mirage (reads pictures into words), and a pruned, int8
+ * multilingual MiniLM text encoder with its vocabulary (matches those words with searches). See
+ * [com.lucrativeworm.seekframe.ml.lite.LitePipeline].
+ */
+object LiteModel {
+    const val ID = "lite-mirage-minilm-1"
+    /** What the download card and Settings quote: the three files together. */
+    const val APPROX_MB = 88
+
+    class File(val name: String, val url: String, val sha256: String, val bytes: Long)
+
+    val MIRAGE = File(
+        "mirage.cact",
+        "https://huggingface.co/Cactus-Compute/mirage/resolve/76c1e9e53381aca8fc3843c636216c96ff220122/mirage.cact",
+        "4249a0f7515272ff76b9414bec17d7e7daf84b15b66c7fb4f17fce1e66f9f237",
+        21_611_043,
+    )
+    private const val ASSETS = "https://github.com/iam-eurika/SeekFrame/releases/download/lite-models-1"
+    val ENCODER = File(
+        "seekframe-minilm-int8.onnx", "$ASSETS/seekframe-minilm-int8.onnx",
+        "becead75665b3c3c346a6c4e866bfaba12e43a66dc01220f1400c625d622f250",
+        64_205_952,
+    )
+    val VOCAB = File(
+        "seekframe-minilm-vocab.tsv", "$ASSETS/seekframe-minilm-vocab.tsv",
+        "1eb67e3578a2ac4b6c78fef739aabddbc135f75fbc9b9a3aca43db2b922f81cf",
+        2_235_621,
+    )
+    val FILES = listOf(MIRAGE, ENCODER, VOCAB)
+
+    /** Mirage only runs where Cactus ships its runtime: arm64 phones. */
+    val supported: Boolean get() = com.lucrativeworm.seekframe.ml.lite.Mirage.supported
 }
 
 /**
@@ -98,9 +138,12 @@ class ModelStore @Inject constructor(
         class Bundled(val file: File, override val id: String = BundledModel.ID, val audio: Boolean = true) : Source {
             val legacy get() = id == LegacyVisionModel.ID
         }
+        class Lite(val mirage: File, val encoder: File, val vocab: File) : Source {
+            override val id get() = LiteModel.ID
+        }
     }
 
-    enum class Target { SYSTEM, BUNDLED }
+    enum class Target { SYSTEM, BUNDLED, LITE }
 
     sealed interface State {
         /** Nothing ready yet; [target] is what Download would fetch. */
@@ -110,7 +153,7 @@ class ModelStore @Inject constructor(
         }
         data object Verifying : State
         data class Ready(val source: Source) : State
-        /** The chosen model can't run on this phone (Android-only choice without AICore). */
+        /** The chosen model can't run on this phone: Android's without AICore, or lite off arm64. */
         data object Unsupported : State
         data class Failed(val message: String, val target: Target = Target.BUNDLED) : State
     }
@@ -163,7 +206,7 @@ class ModelStore @Inject constructor(
     val fullDownload: StateFlow<State?> = _fullDownload.asStateFlow()
 
     /** Sound search is wanted and possible with the current choice (Android's model has no audio). */
-    private fun wantsFull() = _sounds.value == true && _choice.value != ModelChoice.SYSTEM
+    private fun wantsFull() = _sounds.value == true && _choice.value != ModelChoice.SYSTEM && _choice.value != ModelChoice.LITE
 
     fun setChoice(choice: ModelChoice) {
         prefs.edit().putString(KEY_CHOICE, choice.name).apply()
@@ -187,6 +230,22 @@ class ModelStore @Inject constructor(
 
     fun bundledDownloaded(): Boolean = bundledFile() != null || legacyFile() != null
 
+    /** Lite search's three files, when all are on disk. */
+    fun liteSource(): Source.Lite? {
+        val files = LiteModel.FILES.map { findFile(it.name) ?: return null }
+        return Source.Lite(files[0], files[1], files[2])
+    }
+
+    fun liteDownloaded(): Boolean = liteSource() != null
+
+    /** Deletes lite search's files, once another model has taken over. */
+    fun deleteLite() {
+        for (f in LiteModel.FILES) {
+            File(modelDir, f.name).delete()
+            context.getExternalFilesDir(null)?.let { File(it, f.name).delete() }
+        }
+    }
+
     /** Deletes the app's own copies of the old text + image model. */
     private fun deleteLegacy() {
         File(modelDir, LegacyVisionModel.FILE_NAME).delete()
@@ -201,14 +260,17 @@ class ModelStore @Inject constructor(
     suspend fun locate(): Source? {
         if (_state.value is State.Downloading || _state.value == State.Verifying) return null.also { _checked.value = true }
         // The downloaded model doesn't need AICore: don't hold up search waiting for it to answer.
-        val status = if (_choice.value == ModelChoice.BUNDLED) system.status.value else system.check()
+        val status = if (_choice.value == ModelChoice.BUNDLED || _choice.value == ModelChoice.LITE) system.status.value else system.check()
         // Android-only was picked, but this phone has no AICore: there's no such choice here (Settings
         // hides it), so fall back to Automatic instead of leaving search off.
         if (status == SystemModelStatus.UNSUPPORTED && _choice.value == ModelChoice.SYSTEM) setChoice(ModelChoice.AUTO)
+        // Same for lite search off arm64 (emulators): Cactus has no runtime for it there.
+        if (_choice.value == ModelChoice.LITE && !LiteModel.supported) setChoice(ModelChoice.AUTO)
         val full = bundledFile()?.let { State.Ready(Source.Bundled(it)) }
         // An earlier version's smaller model keeps search going until the bundled one is here.
         val legacy = legacyFile()?.let { State.Ready(Source.Bundled(it, LegacyVisionModel.ID, audio = false)) }
         val next: State = when (_choice.value) {
+            ModelChoice.LITE -> liteSource()?.let { State.Ready(it) } ?: State.Missing(Target.LITE)
             ModelChoice.SYSTEM -> systemState(status)
                 ?: if (status == SystemModelStatus.UNREACHABLE) State.Failed(SystemModel.UNREACHABLE_MESSAGE, Target.SYSTEM) else State.Unsupported
             ModelChoice.BUNDLED -> full ?: legacy ?: State.Missing(Target.BUNDLED)
@@ -264,6 +326,7 @@ class ModelStore @Inject constructor(
         }
         return when ((_state.value as? State.Missing)?.target ?: (_state.value as? State.Failed)?.target) {
             Target.SYSTEM -> downloadSystem()
+            Target.LITE -> downloadLite()
             else -> {
                 Source.Bundled(downloadBundled { _state.value = it }).also {
                     _state.value = State.Ready(it)
@@ -414,6 +477,31 @@ class ModelStore @Inject constructor(
             _state.value = State.Failed(t.message ?: "Android couldn't download the model", Target.SYSTEM)
             throw t
         }
+    }
+
+    /**
+     * Lite search's three files one after another, shown as one download. Files already here are
+     * skipped, so a retry picks up where it stopped.
+     */
+    private suspend fun downloadLite(): Source {
+        val total = LiteModel.FILES.sumOf { it.bytes }
+        var before = 0L
+        for (f in LiteModel.FILES) {
+            if (findFile(f.name) == null) {
+                val offset = before
+                downloadFile(f.url, f.name, f.sha256) { st ->
+                    _state.value = when (st) {
+                        is State.Downloading -> State.Downloading(offset + st.bytes, total, Target.LITE)
+                        is State.Failed -> st.copy(target = Target.LITE)
+                        else -> st
+                    }
+                }
+            }
+            before += f.bytes
+        }
+        val source = liteSource() ?: throw IOException("Lite search's files didn't arrive")
+        _state.value = State.Ready(source)
+        return source
     }
 
     /** Resumable download straight from Hugging Face (Apache 2.0, ungated). */
