@@ -231,6 +231,7 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
     val model by vm.modelState.collectAsStateWithLifecycle()
     val libraryLoading by vm.libraryLoading.collectAsStateWithLifecycle()
     val modelChecked by vm.modelChecked.collectAsStateWithLifecycle()
+    val booting by vm.booting.collectAsStateWithLifecycle()
     val indexing by vm.indexing.collectAsStateWithLifecycle()
     val indexingPaused by vm.indexingPaused.collectAsStateWithLifecycle()
     val indexSchedule by vm.indexSchedule.collectAsStateWithLifecycle()
@@ -499,8 +500,8 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
     }
 
     // Unanswered on open: ask once the library has settled, at a quiet moment, not mid-gesture.
-    LaunchedEffect(sounds, modelChecked, soundsDeferred) {
-        if (sounds != null || !modelChecked || soundsDeferred || askSounds) return@LaunchedEffect
+    LaunchedEffect(sounds, modelChecked, soundsDeferred, booting) {
+        if (sounds != null || !modelChecked || booting || soundsDeferred || askSounds) return@LaunchedEffect
         kotlinx.coroutines.delay(kotlin.random.Random.nextLong(3_000, 8_000))
         askSounds = true
     }
@@ -581,4 +582,8 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
             }
         },
     )
+
+    // Over everything at launch until the search model is in memory.
+    val modelLoad by vm.modelLoad.collectAsStateWithLifecycle()
+    com.lucrativeworm.seekframe.ui.components.ModelLoadingOverlay(visible = booting, load = modelLoad)
 }

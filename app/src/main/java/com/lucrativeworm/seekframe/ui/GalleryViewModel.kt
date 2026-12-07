@@ -43,6 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -346,14 +347,25 @@ class GalleryViewModel @Inject constructor(
     private val readyModel = modelState.map { (it as? ModelStore.State.Ready)?.source?.id }.distinctUntilChanged()
     private val embedderReady = embedder.ready
 
-    val search: StateFlow<SearchUi> = combine(input, embedderReady) { i, ready -> i to ready }
+    /** The model being read into memory, for the progress bar; null when nothing is loading. */
+    val modelLoad: StateFlow<EmbedderLoader.Load?> = embedderLoader.progress
+
+    private val _booting = MutableStateFlow(!embedder.isReady)
+    /** True from launch until the first attempt to load the model has finished, either way. */
+    val booting: StateFlow<Boolean> = _booting
+
+    private val modelLoading = embedderLoader.progress.map { it != null }.distinctUntilChanged()
+
+    val search: StateFlow<SearchUi> = combine(input, embedderReady, modelLoading) { i, ready, loading -> Triple(i, ready, loading) }
         // Wait out typing; attaching or removing a photo searches right away.
-        .debounce { (i, _) -> if (i is SearchInput.Query && i.text.isNotBlank()) 260L else 0L }
+        .debounce { (i, _, _) -> if (i is SearchInput.Query && i.text.isNotBlank()) 260L else 0L }
         .distinctUntilChanged()
-        .transformLatest { (i, ready) ->
+        .transformLatest { (i, ready, loading) ->
             val isEmpty = i !is SearchInput.Query || i.isEmpty
             when {
                 isEmpty -> emit(SearchUi.Idle)
+                // Being loaded (e.g. after switching models): search runs the moment it's ready.
+                !ready && loading -> emit(SearchUi.Thinking(i))
                 !ready -> emit(SearchUi.NeedsModel)
                 else -> {
                     emit(SearchUi.Thinking(i))
@@ -387,9 +399,19 @@ class GalleryViewModel @Inject constructor(
         if (started) return
         started = true
         scheduler.install()
+        // The model loads alongside the library sync instead of after it, so search is ready by
+        // the time the gallery shows.
+        val firstLoad = viewModelScope.async {
+            try {
+                embedderLoader.ensureLoaded()
+            } finally {
+                _booting.value = false
+            }
+        }
         viewModelScope.launch {
             sources.syncAll()
             synced.value = true
+            firstLoad.await()
             loadModel()
         }
         viewModelScope.launch {
