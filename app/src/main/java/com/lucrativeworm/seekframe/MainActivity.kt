@@ -57,6 +57,7 @@ import com.lucrativeworm.seekframe.ui.screens.CircleActions
 import com.lucrativeworm.seekframe.ui.screens.CircleSearchScreen
 import com.lucrativeworm.seekframe.ui.screens.GalleryScreen
 import com.lucrativeworm.seekframe.ui.screens.GalleryUiState
+import com.lucrativeworm.seekframe.ui.screens.LiteOffer
 import com.lucrativeworm.seekframe.ui.screens.SettingsScreen
 import com.lucrativeworm.seekframe.ui.screens.SettingsUiState
 import com.lucrativeworm.seekframe.ui.screens.SourceActions
@@ -205,6 +206,7 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
     // Sounds in videos: on phones with Android's model the answer picks which one Automatic
     // downloads, so it's settled first.
     val sounds by vm.sounds.collectAsStateWithLifecycle()
+    val modelChoice by vm.modelChoice.collectAsStateWithLifecycle()
     var askSounds by rememberSaveable { mutableStateOf(false) }
     var downloadAfterSounds by rememberSaveable { mutableStateOf(false) }
     // "Not now" holds for this visit; an unanswered question comes back next time.
@@ -389,6 +391,11 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                         state = GalleryUiState(
                             sections, search, input, model, indexing, granted, folders, scanning, indexingPaused, indexSchedule,
                             loading = libraryLoading, modelChecked = modelChecked, filter = filter, unsyncedState = unsynced,
+                            lite = if (vm.liteSupported) LiteOffer(
+                                recommended = vm.liteRecommended,
+                                chosen = modelChoice == com.lucrativeworm.seekframe.ml.ModelChoice.LITE,
+                                onDownload = { vm.chooseLite(); startDownload() },
+                            ) else null,
                         ),
                         libraryGrid = libraryGrid,
                         columns = columns,
@@ -405,7 +412,7 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                         onClearSearch = vm::clearSearch,
                         onAttachPhotos = vm::attachPhotos,
                         onDetachPhoto = vm::detachPhoto,
-                        onDownloadModel = onDownload,
+                        onDownloadModel = { vm.leaveLite(); onDownload() },
                         onOpenSettings = { push(Configuring()) },
                         sources = SourceActions(
                             onAllowMedia = requestMedia,
@@ -445,6 +452,8 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                             fullDownload = fullDownload,
                             modelHears = remember(active) { vm.modelHears() },
                             speech = speechNow,
+                            liteSupported = vm.liteSupported,
+                            liteDownloaded = remember(model) { vm.liteDownloaded() },
                         ),
                         onBack = { pop() },
                         onChoose = vm::setModelChoice,
@@ -512,8 +521,9 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
     }
 
     // Unanswered on open: ask once the library has settled, at a quiet moment, not mid-gesture.
-    LaunchedEffect(sounds, modelChecked, soundsDeferred, booting) {
-        if (sounds != null || !modelChecked || booting || soundsDeferred || askSounds) return@LaunchedEffect
+    LaunchedEffect(sounds, modelChecked, soundsDeferred, booting, modelChoice) {
+        // Lite search can't hear, so there's nothing to ask while it's the model.
+        if (sounds != null || !modelChecked || booting || soundsDeferred || askSounds || modelChoice == com.lucrativeworm.seekframe.ml.ModelChoice.LITE) return@LaunchedEffect
         kotlinx.coroutines.delay(kotlin.random.Random.nextLong(3_000, 8_000))
         askSounds = true
     }

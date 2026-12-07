@@ -13,6 +13,7 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedder
 import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedderOptions
+import com.lucrativeworm.seekframe.ml.lite.LitePipeline
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
@@ -27,8 +28,22 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Thin, thread-safe wrapper around EmbeddingGemma 2, run either by Android itself through ML Kit
- * GenAI ([SystemModel]) or by MediaPipe's UniversalEmbedder on the bundled LiteRT-LM file.
+ * How far below the best match a result may score and still show. Each model's similarities live
+ * on their own scale, so each gets its own (see [SearchEngine]).
+ */
+data class SearchBands(val text: Float, val image: Float) {
+    companion object {
+        val GEMMA = SearchBands(text = 0.11f, image = 0.25f)
+        // Measured on 48 images and 96 queries in four languages: 0.15 keeps the right picture
+        // for 89% of searches while showing a handful, not the whole library.
+        val LITE = SearchBands(text = 0.15f, image = 0.15f)
+    }
+}
+
+/**
+ * Thin, thread-safe wrapper around the search model: EmbeddingGemma 2, run either by Android itself
+ * through ML Kit GenAI ([SystemModel]) or by MediaPipe's UniversalEmbedder on the bundled LiteRT-LM
+ * file, or lite search ([LitePipeline]: Mirage's words for a picture, in a small text encoder).
  *
  * All inference goes through one [Mutex]. Kotlin's mutex is fair, so a search query that arrives
  * while the indexer is busy waits for at most one image instead of the whole batch.
@@ -36,13 +51,14 @@ import kotlinx.coroutines.withContext
 @Singleton
 class Embedder @Inject constructor(@ApplicationContext private val context: Context) {
 
-    enum class Backend { SYSTEM, GPU, CPU }
+    enum class Backend { SYSTEM, GPU, CPU, LITE }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val inference = Dispatchers.Default.limitedParallelism(1)
     private val mutex = Mutex()
     private var embedder: UniversalEmbedder? = null
     private var system: SystemModel? = null
+    private var lite: LitePipeline? = null
 
     private val _model = MutableStateFlow<String?>(null)
     /** The [ModelStore.Source.id] of the loaded model; tags every vector it produces. */
@@ -61,6 +77,9 @@ class Embedder @Inject constructor(@ApplicationContext private val context: Cont
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
     val isReady: Boolean get() = modelId != null
 
+    /** How wide search casts its net for the loaded model. */
+    val bands: SearchBands get() = if (modelId == LiteModel.ID) SearchBands.LITE else SearchBands.GEMMA
+
     /** Loads [source], swapping out whatever was loaded before if it was a different model. */
     suspend fun load(source: ModelStore.Source) = mutex.withLock {
         if (modelId == source.id) return@withLock
@@ -74,6 +93,10 @@ class Embedder @Inject constructor(@ApplicationContext private val context: Cont
             is ModelStore.Source.Bundled -> {
                 loadBundled(source.file, source.audio)
                 supportsAudio = source.audio
+            }
+            is ModelStore.Source.Lite -> {
+                lite = withContext(inference) { LitePipeline.load(source.mirage, source.encoder, source.vocab) }
+                backend = Backend.LITE
             }
         }
         _model.value = source.id
@@ -122,6 +145,7 @@ class Embedder @Inject constructor(@ApplicationContext private val context: Cont
 
     suspend fun embedText(text: String): FloatArray = mutex.withLock {
         system?.let { return@withLock it.embedText(text) }
+        lite?.let { l -> return@withLock withContext(inference) { padded(l.embedText(text)) } }
         val e = checkNotNull(embedder) { "Embedder not loaded" }
         withContext(inference) { e.embedText(text).embeddings().first().floatEmbedding() }
     }
@@ -141,19 +165,30 @@ class Embedder @Inject constructor(@ApplicationContext private val context: Cont
         return mutex.withLock {
             val id = checkNotNull(modelId) { "Embedder not loaded" }
             system?.let { return@withLock it.embedImage(rgba) to id }
+            lite?.let { l -> return@withLock withContext(inference) { padded(lowered(background) { l.embedImage(rgba) }) } to id }
             val e = checkNotNull(embedder) { "Embedder not loaded" }
             val image = BitmapImageBuilder(rgba).build()
             withContext(inference) { embedBundled(e, image, background) } to id
         }
     }
 
-    private fun embedBundled(e: UniversalEmbedder, image: MPImage, background: Boolean): FloatArray {
-        if (!background) return e.embedImage(image).embeddings().first().floatEmbedding()
+    private fun embedBundled(e: UniversalEmbedder, image: MPImage, background: Boolean): FloatArray =
+        lowered(background) { e.embedImage(image).embeddings().first().floatEmbedding() }
+
+    /**
+     * The index is built for 768-number vectors and skips shorter ones. Lite vectors have 384, so
+     * they're padded with zeros, which leaves every cosine similarity exactly as it was.
+     */
+    private fun padded(v: FloatArray): FloatArray = if (v.size >= INDEX_DIMENSIONS) v else v.copyOf(INDEX_DIMENSIONS)
+
+    /** Runs [work] at background priority when [background], so searches and the UI come first. */
+    private inline fun <T> lowered(background: Boolean, work: () -> T): T {
+        if (!background) return work()
         val tid = android.os.Process.myTid()
         val before = android.os.Process.getThreadPriority(tid)
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
         return try {
-            e.embedImage(image).embeddings().first().floatEmbedding()
+            work()
         } finally {
             android.os.Process.setThreadPriority(before)
         }
@@ -220,6 +255,8 @@ class Embedder @Inject constructor(@ApplicationContext private val context: Cont
     private fun closeLocked() {
         embedder?.close()
         embedder = null
+        lite?.close()
+        lite = null
         // The system model is shared through ModelStore and may be loaded again; leave it open.
         system = null
         backend = null
@@ -231,6 +268,8 @@ class Embedder @Inject constructor(@ApplicationContext private val context: Cont
     private companion object {
         const val TAG = "Embedder"
         const val VISION_TOKENS = 70
+        /** Must match @HnswIndex(dimensions) on PhotoVector and VideoMoment. */
+        const val INDEX_DIMENSIONS = 768
         const val CLIP_JPEG_QUALITY = 90
     }
 }

@@ -153,6 +153,22 @@ class GalleryViewModel @Inject constructor(
 
     fun bundledDownloaded(): Boolean = models.bundledDownloaded()
 
+    /** This phone can run lite search (arm64). */
+    val liteSupported: Boolean get() = com.lucrativeworm.seekframe.ml.LiteModel.supported
+
+    /** Lite search suits this phone better than the full model: what the download card leads with. */
+    val liteRecommended: Boolean by lazy { com.lucrativeworm.seekframe.ml.DeviceTier.recommendsLite(getApplication()) }
+
+    fun liteDownloaded(): Boolean = models.liteDownloaded()
+
+    /** Picks lite search, ready for the download that follows. */
+    fun chooseLite() = models.setChoice(ModelChoice.LITE)
+
+    /** The download card's "full model instead": back to Automatic if lite had been picked. */
+    fun leaveLite() {
+        if (models.choice.value == ModelChoice.LITE) models.setChoice(ModelChoice.AUTO)
+    }
+
     /** Whether sounds in videos are searchable; null until the user has answered. */
     val sounds: StateFlow<Boolean?> = models.sounds
     val fullModelMissing: StateFlow<Boolean> = models.fullModelMissing

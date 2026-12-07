@@ -6,7 +6,9 @@ circle something in a photo to find more like it, read QR
 codes, and copy text straight out of pictures. **Nothing leaves the phone**: every model runs
 locally, and the network is used only to download the search model once, to preview a QR
 link when you tap it, and to ask GitHub once a day whether a newer version is out (which you can
-turn off in Settings).
+turn off in Settings). The usage logging that ML Kit and MediaPipe bring along (Google's
+datatransport, which posts to `firebaselogging.googleapis.com`) is cut off in the manifest: its
+only backend is unregistered, so whatever they log is dropped on the phone.
 
 **No internet required: it works utterly offline.** Once the model is on the phone (or straight
 away if Android's own copy is used), you can switch on airplane mode and everything still works:
@@ -176,6 +178,22 @@ EmbeddingGemma 2 can come from two places:
   everything: text, images, sound and video. Android's copy has no audio encoder, so sound
   search always uses the downloaded file.
 
+**Lite search** (about 88 MB) is the third option, recommended on the download card for phones
+with less than about 6 GB of memory and selectable on any arm64 phone:
+- [Mirage](https://huggingface.co/Cactus-Compute/mirage) (21.6 MB, Apache 2.0, Cactus) reads
+  each photo into words: the scene, the objects and what they're doing, and any text it can
+  read. It runs through Cactus's runtime (`src/main/cpp`, JNI).
+- A small multilingual text encoder (paraphrase-multilingual-MiniLM-L12-v2, vocabulary cut to
+  Latin-script pieces and weights in int8, 64 MB) embeds those words and every search into one
+  space. It runs in the app's own small native library (`src/main/cpp/minilm`), which reads the
+  int8 ONNX file and does the same arithmetic as ONNX Runtime without its 36 MB per ABI.
+
+Photos are always described in English; the multilingual encoder matches searches in English,
+German, French, Spanish, Italian, Dutch or Polish. Lite search can't hear, and
+"similar" compares what two photos show rather than how they look. On a Snapdragon 732G a photo
+takes about 1–2 s with the app open and about 5 s in the background, where Android only
+lets the app use the slow cores.
+
 Earlier versions downloaded a smaller text + image model (`embeddinggemma-2-text-vision-440m`)
 when sounds were off. Phones that still have it keep searching with it while the 740M model
 downloads in the background, then the old file is deleted.
@@ -223,7 +241,10 @@ app/src/main/java/com/lucrativeworm/seekframe/
 │   ├── ModelStore.kt      Picks/downloads EmbeddingGemma 2 (system or the downloaded 740M
 │   │                      file, resumable) and holds the sound-search choice
 │   ├── SystemModel.kt     ML Kit GenAI Embeddings on AICore
-│   ├── Embedder.kt        Thread-safe, fair-mutex wrapper over either model
+│   ├── Embedder.kt        Thread-safe, fair-mutex wrapper over every model
+│   ├── DeviceTier.kt      Whether to recommend lite search on this phone
+│   ├── lite/              Lite search: Mirage (JNI), Unigram tokenizer, text encoder,
+│   │                      description builder
 │   ├── Indexer.kt         Pending-item pass with thermal/interaction throttling
 │   ├── VideoIndexer.kt    Video → VideoMoments: changed frames, and non-silent stretches as
 │   │                      frames + sound clips, resumable
@@ -252,6 +273,7 @@ app/src/main/java/com/lucrativeworm/seekframe/
 | Video playback | Media3 ExoPlayer |
 | Storage / vector search | ObjectBox 6 (HNSW) via kapt |
 | Embeddings | ML Kit GenAI Embedding, MediaPipe Tasks Retrieval, LiteRT-LM |
+| Lite search | Cactus runtime (Mirage), own int8 MiniLM encoder in C++ (text) |
 | Segmentation | MediaPipe Tasks Vision (Interactive Segmenter) |
 | QR / text | ML Kit Barcode Scanning, ML Kit Text Recognition (bundled) |
 | Background | WorkManager |
@@ -276,6 +298,15 @@ Open the project in Android Studio and run the `app` configuration, or:
 
 ```bash
 adb push embeddinggemma-2-740m.litertlm /data/local/tmp/aigallery/
+```
+
+- **Lite search** needs Cactus's Android runtime (`libcactus.a`, `cactus.h`), which the
+  `downloadCactusRuntime` task fetches into `app/src/main/cpp/cactus/` and checks by SHA-256.
+  Cactus ships it for arm64 only; other ABIs build a stub and don't offer lite search. To skip
+  the lite download during development, push its three files:
+
+```bash
+adb push mirage.cact seekframe-minilm-int8.onnx seekframe-minilm-vocab.tsv /data/local/tmp/aigallery/
 ```
 
 - Model files (`.litertlm`, `.tflite`, `.task`) are stored uncompressed in the APK.
