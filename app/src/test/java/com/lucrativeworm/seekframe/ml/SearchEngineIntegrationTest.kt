@@ -11,6 +11,7 @@ import com.lucrativeworm.seekframe.testing.axis
 import com.lucrativeworm.seekframe.testing.mix
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import io.objectbox.kotlin.boxFor
 import kotlinx.coroutines.test.runTest
@@ -45,6 +46,7 @@ class SearchEngineIntegrationTest {
 
     @Before
     fun seed() {
+        every { embedder.bands } returns SearchBands.GEMMA
         val photos = db.store.boxFor<Photo>()
         a = photos.put(Photo(uri = "content://a", dateTaken = 5))
         b = photos.put(Photo(uri = "content://b", dateTaken = 4))
