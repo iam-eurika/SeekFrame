@@ -163,7 +163,11 @@ class GalleryUiState(
     val search: SearchUi,
     val input: SearchInput,
     val model: ModelStore.State,
-    val indexing: Indexer.Progress,
+    /**
+     * Ticks after every indexed photo. Held as a State and read through [indexing] so only the
+     * composables that show progress recompose, not the screen that builds this object.
+     */
+    private val indexingState: androidx.compose.runtime.State<Indexer.Progress>,
     val mediaAccess: Boolean,
     val folders: List<Folder>,
     val scanning: Set<Long>,
@@ -175,9 +179,12 @@ class GalleryUiState(
     val modelChecked: Boolean = true,
     /** What the library grid is narrowed to and how it's ordered. */
     val filter: LibraryFilter = LibraryFilter(),
-    /** Photos/videos not yet indexed ("synced"), badged in the grid. */
-    val unsynced: Set<Long> = emptySet(),
-)
+    /** Photos/videos not yet indexed ("synced"), badged in the grid. Read lazily, like [indexing]. */
+    private val unsyncedState: androidx.compose.runtime.State<Set<Long>> = androidx.compose.runtime.mutableStateOf(emptySet()),
+) {
+    val indexing: Indexer.Progress get() = indexingState.value
+    val unsynced: Set<Long> get() = unsyncedState.value
+}
 
 /** Everything the "where photos come from" chips can do. */
 class SourceActions(

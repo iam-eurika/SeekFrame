@@ -241,6 +241,9 @@ class GalleryViewModel @Inject constructor(
         viewModelScope.launch { loadModel() }
     }
     val indexing = indexer.progress
+
+    /** The user is still interacting (e.g. a fling after the finger lifted): indexing waits. */
+    fun nudgeIndexer() = indexer.nudge()
     val indexingPaused = indexer.paused
 
     fun setIndexingPaused(paused: Boolean) {

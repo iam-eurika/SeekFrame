@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -224,7 +225,8 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
     }
 
     val sections by vm.sections.collectAsStateWithLifecycle()
-    val unsynced by vm.unsynced.collectAsStateWithLifecycle()
+    // Not delegated: both tick while indexing, and reading them here would recompose all of Root.
+    val unsynced = vm.unsynced.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     val search by vm.search.collectAsStateWithLifecycle()
     val input by vm.input.collectAsStateWithLifecycle()
@@ -232,7 +234,7 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
     val libraryLoading by vm.libraryLoading.collectAsStateWithLifecycle()
     val modelChecked by vm.modelChecked.collectAsStateWithLifecycle()
     val booting by vm.booting.collectAsStateWithLifecycle()
-    val indexing by vm.indexing.collectAsStateWithLifecycle()
+    val indexing = vm.indexing.collectAsStateWithLifecycle()
     val indexingPaused by vm.indexingPaused.collectAsStateWithLifecycle()
     val indexSchedule by vm.indexSchedule.collectAsStateWithLifecycle()
     val indexKinds by vm.indexKinds.collectAsStateWithLifecycle()
@@ -242,6 +244,16 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
     val folders by vm.folders.collectAsStateWithLifecycle()
     val scanning by vm.scanningFolders.collectAsStateWithLifecycle()
     val libraryGrid = rememberLazyGridState()
+    // A fling keeps the grid moving after the finger lifts, when touches no longer hold indexing
+    // back; keep it off the GPU until the grid settles, or every frame of the fling competes with it.
+    LaunchedEffect(libraryGrid) {
+        androidx.compose.runtime.snapshotFlow { libraryGrid.isScrollInProgress }.collectLatest { moving ->
+            while (moving) {
+                vm.nudgeIndexer()
+                kotlinx.coroutines.delay(250)
+            }
+        }
+    }
     var columns by rememberSaveable { mutableIntStateOf(3) }
     val stack = remember { mutableStateListOf<Dest>() }
     val top = stack.lastOrNull()
@@ -376,7 +388,7 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                     GalleryScreen(
                         state = GalleryUiState(
                             sections, search, input, model, indexing, granted, folders, scanning, indexingPaused, indexSchedule,
-                            loading = libraryLoading, modelChecked = modelChecked, filter = filter, unsynced = unsynced,
+                            loading = libraryLoading, modelChecked = modelChecked, filter = filter, unsyncedState = unsynced,
                         ),
                         libraryGrid = libraryGrid,
                         columns = columns,
