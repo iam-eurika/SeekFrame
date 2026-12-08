@@ -45,7 +45,7 @@ import kotlin.math.exp
 import kotlin.math.min
 
 /**
- * The launch splash: logo and name over ink, with the loading bar underneath, covering the app
+ * The launch splash: logo and name over ink, with the loading bar at the bottom, covering the app
  * while EmbeddingGemma 2 is read into memory so the gallery opens with search ready instead of a
  * "needs the model" message. The runtimes report no progress, so the
  * bar is paced by how long the last load took, holds short of the end until the load really
@@ -85,7 +85,7 @@ fun ModelLoadingOverlay(visible: Boolean, load: EmbedderLoader.Load?) {
                     .padding(horizontal = 28.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                     // The launcher icon, drawn the way the launcher does: the adaptive foreground
                     // (108dp with a 72dp safe zone) over its ink tile, cropped to a rounded square.
                     Box(
@@ -103,7 +103,12 @@ fun ModelLoadingOverlay(visible: Boolean, load: EmbedderLoader.Load?) {
                     }
                     Spacer(Modifier.height(20.dp))
                     Txt(stringResource(R.string.app_name), t.display)
-                    Spacer(Modifier.height(40.dp))
+                }
+                // The bar sits at the foot of the screen, clear of the centred logo.
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     Box(
                         Modifier
                             .widthIn(max = 220.dp)

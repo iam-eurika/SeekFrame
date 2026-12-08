@@ -11,6 +11,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
 import com.lucrativeworm.seekframe.ui.components.PhotoInfo
+import com.lucrativeworm.seekframe.ui.components.SearchContext
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
@@ -143,6 +144,8 @@ fun ViewerScreen(
     seekTo: Map<Long, Long> = emptyMap(),
     /** Matching moments per video, ticked on its timeline. */
     marks: Map<Long, List<Long>> = emptyMap(),
+    /** Why each photo was in the search it was opened from, for its info sheet. */
+    why: Map<Long, SearchContext> = emptyMap(),
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -354,7 +357,7 @@ fun ViewerScreen(
                 ) {
                     Box(Modifier.size(36.dp, 4.dp).clip(RoundedCornerShape(50)).background(Theme.colors.line))
                 }
-                PhotoInfo(current, Modifier.fillMaxWidth().verticalScroll(panelScroll).navigationBarsPadding())
+                PhotoInfo(current, Modifier.fillMaxWidth().verticalScroll(panelScroll).navigationBarsPadding(), why = why[current.id])
             }
         }
 

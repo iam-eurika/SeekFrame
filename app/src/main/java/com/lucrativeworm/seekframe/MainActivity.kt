@@ -63,6 +63,7 @@ import com.lucrativeworm.seekframe.ui.screens.SettingsUiState
 import com.lucrativeworm.seekframe.ui.screens.SourceActions
 import com.lucrativeworm.seekframe.ui.screens.UpdateSettings
 import com.lucrativeworm.seekframe.ui.screens.ViewerScreen
+import com.lucrativeworm.seekframe.ui.components.SearchContext
 import com.lucrativeworm.seekframe.ui.screens.WelcomeScreen
 import com.lucrativeworm.seekframe.ui.theme.GalleryTheme
 import com.lucrativeworm.seekframe.update.Updater
@@ -111,6 +112,8 @@ private data class Viewing(
     val seekTo: Map<Long, Long> = emptyMap(),
     /** Video id -> every moment that matched, for the timeline. */
     val marks: Map<Long, List<Long>> = emptyMap(),
+    /** Photo id -> why it was in the search it was opened from. */
+    val why: Map<Long, SearchContext> = emptyMap(),
     override val token: Long = System.nanoTime(),
 ) : Dest
 private data class Circling(val source: CircleSource, override val token: Long = System.nanoTime()) : Dest
@@ -246,6 +249,7 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
     val folders by vm.folders.collectAsStateWithLifecycle()
     val scanning by vm.scanningFolders.collectAsStateWithLifecycle()
     val libraryGrid = rememberLazyGridState()
+    val resultsPosition = remember { com.lucrativeworm.seekframe.ui.screens.ResultsPosition() }
     // A fling keeps the grid moving after the finger lifts, when touches no longer hold indexing
     // back; keep it off the GPU until the grid settles, or every frame of the fling competes with it.
     LaunchedEffect(libraryGrid) {
@@ -398,6 +402,7 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                             ) else null,
                         ),
                         libraryGrid = libraryGrid,
+                        results = resultsPosition,
                         columns = columns,
                         onColumns = { columns = it },
                         onOpen = { list, index ->
@@ -405,7 +410,11 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                             val hits = (search as? SearchUi.Results)?.takeIf { input !is SearchInput.None }?.hits.orEmpty()
                             val seek = hits.mapNotNull { h -> h.atMs?.let { h.photo.id to it } }.toMap()
                             val marks = hits.filter { it.marks.isNotEmpty() }.associate { it.photo.id to it.marks }
-                            push(Viewing(list, index, seek, marks))
+                            val query = input as? SearchInput.Query
+                            val why = hits.withIndex().associate { (i, h) ->
+                                h.photo.id to SearchContext(query?.text.orEmpty(), query?.photos?.size ?: 0, i + 1, hits.size, h)
+                            }
+                            push(Viewing(list, index, seek, marks, why))
                         },
                         onLikePhoto = vm::likePhoto,
                         onType = vm::type,
@@ -494,6 +503,7 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                         startIndex = target.index,
                         seekTo = target.seekTo,
                         marks = target.marks,
+                        why = target.why,
                         onDismiss = { photo ->
                             // Make sure the print we're returning to is on screen to land on.
                             val flat = sections.flatMap { it.photos }
@@ -506,6 +516,8 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                                 if (gridIndex !in (visible.minOrNull() ?: 0)..(visible.maxOrNull() ?: 0)) {
                                     libraryGrid.requestScrollToItem(gridIndex)
                                 }
+                            } else if (input !is SearchInput.None) {
+                                resultsPosition.reveal(photo)
                             }
                             pop()
                         },

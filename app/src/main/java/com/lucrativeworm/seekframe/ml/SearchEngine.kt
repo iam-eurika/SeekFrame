@@ -19,7 +19,9 @@ import kotlinx.coroutines.withContext
 /**
  * One search result. For a video, [atMs] is where in it the best match is (null for photos), and
  * [marks] every moment that matched, for ticks on the player's timeline. [heard] says the best
- * match was in the soundtrack rather than the picture.
+ * match was in the soundtrack rather than the picture. [score] is how close it came to the best
+ * result, in units of the similarity band (0 is the best, -1 the edge of the band), or above 0 for
+ * words actually said in a video, which [said] then holds.
  */
 data class Hit(
     val photo: Photo,
@@ -27,6 +29,8 @@ data class Hit(
     val atMs: Long? = null,
     val marks: List<Long> = emptyList(),
     val heard: Boolean = false,
+    val score: Float = 0f,
+    val said: String? = null,
 )
 
 /**
@@ -100,7 +104,7 @@ class SearchEngine @Inject constructor(
                 .filter { it.second >= -1f }
                 .sortedByDescending { it.second }
             val byId = photos.get(ranked.map { it.first }).filterNotNull().associateBy { it.id }
-            ranked.mapNotNull { (id, _, sim) -> byId[id]?.let { Hit(it, sim) } }
+            ranked.mapNotNull { (id, score, sim) -> byId[id]?.let { Hit(it, sim, score = score) } }
         }
 
     private fun meanOf(list: List<FloatArray>): FloatArray {
@@ -130,7 +134,7 @@ class SearchEngine @Inject constructor(
     }
 
     /** A scored candidate: a photo/video's own vector ([atMs] null) or one moment inside a video. */
-    private class Match(val photoId: Long, val sim: Float, val atMs: Long?, val heard: Boolean)
+    private class Match(val photoId: Long, val sim: Float, val atMs: Long?, val heard: Boolean, val said: String? = null)
 
     /**
      * Nearest photos and video moments to [vector]. Photos and video frames are all pictures, so
@@ -190,6 +194,8 @@ class SearchEngine @Inject constructor(
                         atMs = top.first.atMs ?: if (photo.isVideo) marks.firstOrNull() else null,
                         marks = marks,
                         heard = top.first.heard,
+                        score = top.second,
+                        said = top.first.said,
                     )
                 }
         }
@@ -222,8 +228,8 @@ class SearchEngine @Inject constructor(
                 // `contains` also matches inside longer words ("cat" in "catch"); check whole words.
                 val said = " ${Speech.words(t.text).joinToString(" ")} "
                 when {
-                    " $phrase " in said -> Match(t.photoId, 1f, t.startMs, heard = true) to SAID_PHRASE
-                    words.all { " $it " in said } -> Match(t.photoId, 1f, t.startMs, heard = true) to SAID_WORDS
+                    " $phrase " in said -> Match(t.photoId, 1f, t.startMs, heard = true, said = t.text) to SAID_PHRASE
+                    words.all { " $it " in said } -> Match(t.photoId, 1f, t.startMs, heard = true, said = t.text) to SAID_WORDS
                     else -> null
                 }
             }

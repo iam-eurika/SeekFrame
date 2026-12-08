@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.lucrativeworm.seekframe.data.Photo
 import com.lucrativeworm.seekframe.data.PhotoDetails
 import com.lucrativeworm.seekframe.data.PhotoDetailsLoader
+import com.lucrativeworm.seekframe.ml.Hit
 import com.lucrativeworm.seekframe.ui.theme.Theme
 import java.time.Instant
 import java.time.ZoneId
@@ -51,10 +52,38 @@ private val stampFmt = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm")
 
 private fun Long.at() = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault())
 
+/**
+ * Why a photo or video turned up in a search, for its info sheet: the search itself ([query] and
+ * how many photos were attached to it), where this result placed, and the [hit] with how it matched.
+ */
+data class SearchContext(val query: String, val attached: Int, val rank: Int, val total: Int, val hit: Hit)
+
+/**
+ * How well a search result matched, in words: for the info sheet ([label]) and the result tiles
+ * ([short], with [bars] of 3 filled). Similarity matches are judged by how near they came to the
+ * best result; words actually said in a video are an exact match.
+ */
+enum class MatchStrength(val label: String, val short: String, val bars: Int) {
+    ExactWords("Exact words", "Said", 3),
+    AllWords("All the words", "Said", 3),
+    Strong("Strong match", "Strong", 3),
+    Good("Good match", "Good", 2),
+    Loose("Loose match", "Loose", 1),
+}
+
+val Hit.strength: MatchStrength
+    get() = when {
+        score >= 2f -> MatchStrength.ExactWords
+        score >= 1f -> MatchStrength.AllWords
+        score >= -0.25f -> MatchStrength.Strong
+        score >= -0.6f -> MatchStrength.Good
+        else -> MatchStrength.Loose
+    }
+
 /** The photo's details: what you see when you slide a photo up. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PhotoInfo(photo: Photo, modifier: Modifier = Modifier) {
+fun PhotoInfo(photo: Photo, modifier: Modifier = Modifier, why: SearchContext? = null) {
     val c = Theme.colors
     val context = LocalContext.current
     var reload by remember { mutableIntStateOf(0) }
@@ -68,6 +97,9 @@ fun PhotoInfo(photo: Photo, modifier: Modifier = Modifier) {
         Txt(taken.at().format(dayFmt), Theme.type.title, c.ink)
         Spacer(Modifier.height(2.dp))
         Txt(taken.at().format(timeFmt), Theme.type.body, c.inkSoft)
+
+        // Known without the details, so it shows straight away.
+        why?.let { WhyItsHere(it) }
 
         if (d == null) {
             Spacer(Modifier.height(20.dp))
@@ -175,6 +207,45 @@ private fun Section(glyph: Glyph, title: String, content: @Composable () -> Unit
             Txt(title, Theme.type.caption, c.inkFaint)
             Spacer(Modifier.height(2.dp))
             content()
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WhyItsHere(why: SearchContext) {
+    val c = Theme.colors
+    val hit = why.hit
+    val q = why.query.trim().takeIf { it.isNotEmpty() }?.let { "“$it”" }
+    val at = hit.atMs?.let(::formatDuration)
+    val photos = if (why.attached == 1) "the photo you searched with" else "the photos you searched with"
+    val (glyph, headline) = when {
+        hit.said != null -> Glyph.Speech to (if (at != null) "Someone says it at $at" else "Someone says it")
+        hit.heard -> Glyph.Wave to (if (q != null && at != null) "Sounds like $q at $at" else "Sounds like your search")
+        why.attached > 0 && q != null -> Glyph.Similar to "Looks like $photos, and fits $q"
+        why.attached > 0 -> Glyph.Similar to "Looks like $photos"
+        at != null -> Glyph.Sparkle to (if (q != null) "Matches $q at $at" else "Matches at $at")
+        q != null -> Glyph.Sparkle to "Fits your search for $q"
+        else -> Glyph.Sparkle to "Matched your search"
+    }
+    val chips = listOfNotNull(
+        hit.strength.label,
+        if (why.rank == 1) "Best match" else "#${why.rank} of ${why.total}",
+        hit.marks.size.takeIf { it > 1 }?.let { "$it moments" },
+    )
+    Section(glyph, "Why it's here") {
+        Txt(headline, Theme.type.label, c.ink)
+        // The words as speech-to-text heard them.
+        hit.said?.let { Txt("“${it.take(160).trim()}${if (it.length > 160) "…" else ""}”", Theme.type.caption, c.inkSoft) }
+        Spacer(Modifier.height(10.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            chips.forEachIndexed { i, label ->
+                Txt(
+                    label, Theme.type.caption, if (i == 0) c.safelight else c.ink,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(if (i == 0) c.safelightSoft else c.raised)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
         }
     }
 }

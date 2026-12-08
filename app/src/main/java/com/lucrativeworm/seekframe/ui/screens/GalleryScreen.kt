@@ -2,6 +2,8 @@ package com.lucrativeworm.seekframe.ui.screens
 
 import androidx.compose.ui.draw.blur
 import com.lucrativeworm.seekframe.ui.components.PeekActions
+import com.lucrativeworm.seekframe.ui.components.MatchStrength
+import com.lucrativeworm.seekframe.ui.components.strength
 import com.lucrativeworm.seekframe.ui.components.PhotoPeek
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -202,10 +204,39 @@ class SourceActions(
     val onPauseIndexing: (Boolean) -> Unit = {},
 )
 
+/**
+ * Where the user is in the search results: the grid's scroll, how many pages are showing, and for
+ * which search. Kept above the gallery, which leaves composition while a photo is open, so coming
+ * back lands where they were; only a new search starts again from the top.
+ */
+@androidx.compose.runtime.Stable
+class ResultsPosition {
+    val grid = LazyGridState()
+    internal var input: SearchInput? = null
+    internal var generation = 0L
+    internal var fresh = false
+    internal var limit by mutableIntStateOf(RESULTS_PAGE)
+    /** The results on screen, in grid order after the header: the best match, then the tiles. */
+    internal var photos: List<Photo> = emptyList()
+
+    /**
+     * Brings [photo] into view when coming back from the viewer, if it's one of the results and
+     * isn't on screen already: the user may have swiped on to a later one.
+     */
+    fun reveal(photo: Photo) {
+        val i = photos.indexOfFirst { it.id == photo.id }
+        if (i < 0) return
+        val gridIndex = 1 + i // the header ("12 for “beach”") is item 0
+        val visible = grid.layoutInfo.visibleItemsInfo.map { it.index }
+        if (gridIndex !in (visible.minOrNull() ?: 0)..(visible.maxOrNull() ?: 0)) grid.requestScrollToItem(gridIndex)
+    }
+}
+
 @Composable
 fun GalleryScreen(
     state: GalleryUiState,
     libraryGrid: LazyGridState,
+    results: ResultsPosition = remember { ResultsPosition() },
     columns: Int,
     onColumns: (Int) -> Unit,
     onOpen: (list: List<Photo>, index: Int) -> Unit,
@@ -245,7 +276,8 @@ fun GalleryScreen(
         }
     }
     val searching = state.search !is SearchUi.Idle
-    val resultsGrid = rememberLazyGridState()
+    // Search over: the same words typed again later are a new search, from the top.
+    LaunchedEffect(searching) { if (!searching) results.input = null }
     val flat = remember(state.sections) { state.sections.flatMap { it.photos } }
     val alive = remember(flat) { flat.mapTo(HashSet()) { it.id } }
     var resultPhotos by remember { mutableStateOf<List<Photo>>(emptyList()) }
@@ -264,7 +296,7 @@ fun GalleryScreen(
         ) { isSearching ->
             if (isSearching) {
                 SearchResults(
-                    state.search, state.indexing, resultsGrid, onOpen,
+                    state.search, state.indexing, results, onOpen,
                     onPeek = { peek = it },
                     selection = selection,
                     onSelectionChange = onSelectionChange,
@@ -979,6 +1011,8 @@ fun PhotoTile(
     heard: Boolean = false,
     /** Not indexed yet: badged so it's clear search can't find it until it syncs. */
     unsynced: Boolean = false,
+    /** In search results: how well it matched. */
+    strength: MatchStrength? = null,
 ) {
     val c = Theme.colors
     val inset by animateFloatAsState(if (selected == true) 0.86f else 1f, Motion.settle(), label = "sel")
@@ -1018,6 +1052,7 @@ fun PhotoTile(
                 }
             },
         )
+        strength?.let { StrengthBadge(it, Modifier.align(Alignment.BottomStart).padding(5.dp)) }
         if (photo.isVideo) {
             VideoBadge(
                 text = (if (heard) "♪ " else "") + formatDuration(atMs ?: photo.durationMs),
@@ -1070,6 +1105,36 @@ private fun UnsyncedBadge() {
     }
 }
 
+/** How well a search result matched: a three-bar meter and a word, on a dark chip. */
+@Composable
+private fun StrengthBadge(strength: MatchStrength, modifier: Modifier = Modifier) {
+    val c = Theme.colors
+    Row(
+        modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.Black.copy(alpha = 0.5f))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .semantics { contentDescription = strength.label },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.foundation.Canvas(Modifier.size(9.dp)) {
+            val gap = 1.dp.toPx()
+            val w = (size.width - 2 * gap) / 3f
+            for (k in 0 until 3) {
+                val h = size.height * (k + 1) / 3f
+                drawRoundRect(
+                    if (k < strength.bars) c.safelight else Color.White.copy(alpha = 0.35f),
+                    topLeft = Offset(k * (w + gap), size.height - h),
+                    size = androidx.compose.ui.geometry.Size(w, h),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(w / 3f),
+                )
+            }
+        }
+        Spacer(Modifier.width(4.dp))
+        Txt(strength.short, Theme.type.numeric, Color.White, maxLines = 1)
+    }
+}
+
 /** Length of a video in the grid, or in search results the time of the matching moment. */
 @Composable
 private fun VideoBadge(text: String, atMoment: Boolean, modifier: Modifier = Modifier) {
@@ -1098,7 +1163,7 @@ private fun VideoBadge(text: String, atMoment: Boolean, modifier: Modifier = Mod
 private fun SearchResults(
     ui: SearchUi,
     indexing: Indexer.Progress,
-    grid: LazyGridState,
+    pos: ResultsPosition,
     onOpen: (List<Photo>, Int) -> Unit,
     onPeek: (Photo?) -> Unit,
     selection: Set<Long>,
@@ -1118,15 +1183,27 @@ private fun SearchResults(
     var last by remember { mutableStateOf<SearchUi.Results?>(null) }
     if (ui is SearchUi.Results) last = ui
     val shown = last
-    val generation = remember(shown?.input) { System.nanoTime() }
-
-    LaunchedEffect(shown?.input) { grid.scrollToItem(0) }
+    val grid = pos.grid
+    // A new search starts from the top with one page; coming back to the same one keeps its place.
+    val generation = remember(shown?.input) {
+        val input = shown?.input
+        if (input != null && input != pos.input) {
+            pos.input = input
+            pos.generation = System.nanoTime()
+            pos.limit = RESULTS_PAGE
+            pos.fresh = true
+        }
+        pos.generation
+    }
+    LaunchedEffect(generation) {
+        if (pos.fresh) { pos.fresh = false; grid.scrollToItem(0) }
+    }
 
     val hits = remember(shown, alive) { shown?.hits?.filter { alive.isEmpty() || it.photo.id in alive }.orEmpty() }
 
     // Show results a page at a time; pulling past the end and letting go reveals the next page.
     val total = hits.size
-    var limit by remember(shown?.input) { mutableIntStateOf(RESULTS_PAGE) }
+    var limit by pos::limit
     var loadingMore by remember(shown?.input) { mutableStateOf(false) }
     val hasMore = limit < total
     val canLoadMore by rememberUpdatedState(hasMore && !loadingMore)
@@ -1176,7 +1253,7 @@ private fun SearchResults(
 
     val visible = remember(hits, limit) { hits.take(limit) }
     val photos = remember(visible) { visible.map(Hit::photo) }
-    LaunchedEffect(photos) { onVisible(photos) }
+    LaunchedEffect(photos) { pos.photos = photos; onVisible(photos) }
     // Grid item key -> place in [photos], for drag-to-select.
     val keyIndex = remember(photos, generation) {
         HashMap<Any, Int>(photos.size * 2).apply {
@@ -1250,6 +1327,7 @@ private fun SearchResults(
                     onLongClick = { hold(i + 1, hit.photo) },
                     atMs = hit.atMs,
                     heard = hit.heard,
+                    strength = hit.strength,
                 )
             }
             if (loadingMore) {
