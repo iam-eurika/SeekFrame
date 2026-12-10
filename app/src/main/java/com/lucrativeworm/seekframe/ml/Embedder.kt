@@ -220,10 +220,12 @@ class Embedder @Inject constructor(@ApplicationContext private val context: Cont
     /**
      * Embeds a stretch of video the way EmbeddingGemma 2 takes video: its [frames] in order, then
      * its audio ([samples] at [sampleRate] Hz, mono), interleaved into one input that gives one
-     * vector for what the stretch shows and sounds like together. Background priority. Only works
-     * when [supportsAudio] (the bundled model; Android's copy can't take mixed input).
+     * vector for what the stretch shows and sounds like together. Without [samples] it's the frames
+     * alone, which is what the model's own video input comes down to. Background priority. Only
+     * works on the bundled model (Android's copy can't take mixed input), and audio only when
+     * [supportsAudio].
      */
-    suspend fun embedClipTagged(frames: List<Bitmap>, samples: FloatArray, sampleRate: Int): Pair<FloatArray, String> {
+    suspend fun embedClipTagged(frames: List<Bitmap>, samples: FloatArray? = null, sampleRate: Int = VideoIndexer.RATE): Pair<FloatArray, String> {
         // MediaPipe wants encoded image bytes for mixed input. Encode outside the lock.
         val images = frames.map { frame ->
             java.io.ByteArrayOutputStream().use { out ->
@@ -233,16 +235,18 @@ class Embedder @Inject constructor(@ApplicationContext private val context: Cont
         }
         return mutex.withLock {
             val id = checkNotNull(modelId) { "Embedder not loaded" }
-            check(supportsAudio) { "This model has no audio encoder" }
+            check(samples == null || supportsAudio) { "This model has no audio encoder" }
             val e = checkNotNull(embedder) { "Embedder not loaded" }
             withContext(inference) {
-                val format = AudioData.AudioDataFormat.builder().setNumOfChannels(1).setSampleRate(sampleRate.toFloat()).build()
-                val audio = AudioData.create(format, samples.size).apply { load(samples) }
+                val audio = samples?.let {
+                    val format = AudioData.AudioDataFormat.builder().setNumOfChannels(1).setSampleRate(sampleRate.toFloat()).build()
+                    AudioPart(AudioData.create(format, it.size).apply { load(it) })
+                }
                 val tid = android.os.Process.myTid()
                 val before = android.os.Process.getThreadPriority(tid)
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 try {
-                    e.embedContent(images + AudioPart(audio)).embeddings().first().floatEmbedding()
+                    e.embedContent(images + listOfNotNull(audio)).embeddings().first().floatEmbedding()
                 } finally {
                     android.os.Process.setThreadPriority(before)
                 }
