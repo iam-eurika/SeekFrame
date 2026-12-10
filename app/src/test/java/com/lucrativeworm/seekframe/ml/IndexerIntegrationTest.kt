@@ -127,6 +127,34 @@ class IndexerIntegrationTest {
     }
 
     @Test
+    fun `videos indexed without all their scenes are queued once`() {
+        val photo = photos.put(Photo(uri = "p", indexState = IndexState.DONE))
+        val failed = photos.put(Photo(uri = "bad", isVideo = true, indexState = IndexState.FAILED))
+        val video = photos.put(
+            Photo(uri = "v", isVideo = true, indexState = IndexState.DONE, framesDoneMs = 9_000,
+                soundState = IndexState.DONE, soundDoneMs = 9_000, speechState = IndexState.DONE, speechDoneMs = 9_000)
+        )
+        moments.put(VideoMoment(photoId = video, vector = axis(0), model = "m"))
+
+        indexer().requeueVideosMissingScenes()
+
+        assertEquals(IndexState.DONE, photos.get(photo).indexState)
+        assertEquals(IndexState.FAILED, photos.get(failed).indexState)
+        with(photos.get(video)) {
+            assertEquals(IndexState.PENDING, indexState)
+            assertEquals(0L, framesDoneMs)
+            assertEquals("sound is kept", IndexState.DONE, soundState)
+            assertEquals("speech is kept", IndexState.DONE, speechState)
+        }
+        assertEquals("searchable until it's redone", 1, moments.count())
+
+        // Indexed again by this version: the next launch leaves it alone.
+        photos.put(photos.get(video).apply { indexState = IndexState.DONE })
+        indexer().requeueVideosMissingScenes()
+        assertEquals(IndexState.DONE, photos.get(video).indexState)
+    }
+
+    @Test
     fun `pause and schedule survive a restart`() {
         val first = indexer()
         assertNull(first.schedule.value)

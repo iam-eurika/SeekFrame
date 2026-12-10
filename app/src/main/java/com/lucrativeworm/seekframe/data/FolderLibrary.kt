@@ -161,7 +161,7 @@ class FolderLibrary @Inject constructor(
         runCatching {
             context.contentResolver.openInputStream(Uri.parse(uri))?.use { input ->
                 val exif = ExifInterface(input)
-                (exif.dateTimeOriginal ?: exif.dateTime)?.let { dateTaken = it }
+                (exif.takenAt() ?: exif.changedAt())?.let { dateTaken = it }
                 val w = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
                 val h = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
                 val sideways = exif.rotationDegrees % 180 != 0

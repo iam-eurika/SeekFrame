@@ -27,7 +27,8 @@ object IndexBackup {
 
     const val EXTENSION = ".aigi"
     private const val MAGIC = 0x41494749 // "AIGI"
-    private const val VERSION = 1
+    /** 2: same layout as 1, but videos hold every scene; version 1 was written with only the first. */
+    private const val VERSION = 2
     private const val PAGE = 200L
 
     data class Header(
@@ -102,6 +103,9 @@ object IndexBackup {
      * [activeModel] is the model search runs on now; entries from another model are skipped.
      * Null (no model loaded yet) restores everything: a mismatch is then cleared when the model
      * loads. [keepSounds] false drops soundtrack moments, matching "Pictures only".
+     *
+     * Videos from a version 1 backup are searchable by what it has, but stay queued so the scenes
+     * it's missing get indexed.
      */
     fun restore(input: InputStream, activeModel: String?, keepSounds: Boolean): RestoreResult {
         val photos = Db.store.boxFor<Photo>()
@@ -131,7 +135,8 @@ object IndexBackup {
         }
 
         DataInputStream(GZIPInputStream(input.buffered(1 shl 16))).use { data ->
-            readHeader(data)
+            val scenesMissing = readVersion(data) < 2
+            readHeaderBody(data)
             while (data.readByte().toInt() == 1) {
                 val e = readEntry(data)
                 val target = match(e, byPath, byUri)
@@ -153,7 +158,8 @@ object IndexBackup {
                         target.indexState = IndexState.DONE
                         if (e.tint != 0) target.tint = e.tint
                         if (target.isVideo) {
-                            target.framesDoneMs = e.framesDoneMs
+                            if (scenesMissing) target.indexState = IndexState.PENDING
+                            target.framesDoneMs = if (scenesMissing) 0 else e.framesDoneMs
                             val soundsKept = keepSounds && e.soundState == IndexState.DONE
                             target.soundState = if (soundsKept) IndexState.DONE else IndexState.PENDING
                             target.soundDoneMs = if (soundsKept) e.soundDoneMs else 0
@@ -207,9 +213,18 @@ object IndexBackup {
     }
 
     private fun readHeader(input: DataInputStream): Header {
+        readVersion(input)
+        return readHeaderBody(input)
+    }
+
+    private fun readVersion(input: DataInputStream): Int {
         if (input.readInt() != MAGIC) throw IOException("Not a SeekFrame backup")
         val version = input.readInt()
-        if (version != VERSION) throw IOException("Backup is from a newer version of the app ($version)")
+        if (version > VERSION) throw IOException("Backup is from a newer version of the app ($version)")
+        return version
+    }
+
+    private fun readHeaderBody(input: DataInputStream): Header {
         val created = input.readLong()
         val photos = input.readInt()
         val videos = input.readInt()

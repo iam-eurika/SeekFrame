@@ -63,7 +63,7 @@ object AppModule {
         scope,
         soundsWanted = { models.sounds.value == true },
         speech = speech,
-    )
+    ).also { it.requeueVideosMissingScenes() }
 
     @Provides
     @Singleton

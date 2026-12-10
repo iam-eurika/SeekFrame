@@ -91,7 +91,7 @@ object PhotoDetailsLoader {
             height = photo.height,
             mimeType = photo.mimeType.ifBlank { null },
             path = photo.path?.substringBeforeLast('/', "")?.ifBlank { null } ?: photo.album.ifBlank { null },
-            dateTaken = exif?.dateTimeOriginal ?: photo.dateTaken.takeIf { it > 0 },
+            dateTaken = exif?.takenAt() ?: photo.dateTaken.takeIf { it > 0 },
             dateModified = modified,
             make = str(ExifInterface.TAG_MAKE),
             model = str(ExifInterface.TAG_MODEL),

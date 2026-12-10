@@ -205,6 +205,22 @@ class Indexer(
         refreshCounts()
     }
 
+    /**
+     * Earlier versions saved only the first scene of each video. Queues the pictures of every video
+     * they indexed, once per install; soundtracks and spoken words were saved whole and are kept.
+     * What's there stays searchable until a video's turn comes. Call before anything can index.
+     */
+    fun requeueVideosMissingScenes() {
+        if (prefs.getBoolean(KEY_SCENES_REQUEUED, false)) return
+        store.runInTx {
+            val videos = photos.query(Videos.video().and(Photo_.indexState.notEqual(IndexState.FAILED.toLong())))
+                .build().use { it.find() }
+            videos.forEach { it.indexState = IndexState.PENDING; it.framesDoneMs = 0 }
+            photos.put(videos)
+        }
+        prefs.edit().putBoolean(KEY_SCENES_REQUEUED, true).apply()
+    }
+
     /** Starts (or joins) the indexing pass and suspends until nothing is pending. */
     suspend fun runUntilDone() {
         start()
@@ -518,6 +534,7 @@ class Indexer(
         const val KEY_SCHEDULE = "schedule"
         const val KEY_PHOTOS = "index_photos"
         const val KEY_VIDEOS = "index_videos"
+        const val KEY_SCENES_REQUEUED = "video_scenes_requeued"
         // Small batches: work done before the process is killed is only kept once committed.
         const val BATCH = 12
         const val SPEECH_COMMIT_EVERY = 4

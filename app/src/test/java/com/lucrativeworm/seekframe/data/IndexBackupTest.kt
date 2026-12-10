@@ -11,6 +11,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 /** Export on one "phone", wipe, restore onto rows with new ids, as after a reinstall. */
 @RunWith(RobolectricTestRunner::class)
@@ -98,6 +101,25 @@ class IndexBackupTest {
         val v = byPath("DCIM/Camera/v.mp4")
         assertEquals(IndexState.PENDING, v.soundState)
         assertEquals(0, moments.query(VideoMoment_.kind.equal(MomentKind.SOUND.toLong())).build().use { it.count() })
+    }
+
+    @Test
+    fun `videos from a version 1 backup stay queued for their missing scenes`() {
+        // Version 1 has the same layout; only the version number, after the 4-byte magic, differs.
+        val raw = GZIPInputStream(ByteArrayInputStream(seed())).use { it.readBytes() }
+        ByteBuffer.wrap(raw).putInt(4, 1)
+        val v1 = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(raw) } }.toByteArray()
+        reinstall()
+
+        val result = IndexBackup.restore(ByteArrayInputStream(v1), activeModel = "m1", keepSounds = true)
+
+        assertEquals(IndexBackup.RestoreResult(restored = 3), result)
+        assertEquals(IndexState.DONE, byPath("DCIM/Camera/a.jpg").indexState)
+        val v = byPath("DCIM/Camera/v.mp4")
+        assertEquals(IndexState.PENDING, v.indexState)
+        assertEquals(0L, v.framesDoneMs)
+        assertEquals("sound is kept", IndexState.DONE, v.soundState)
+        assertEquals(2, moments.query(VideoMoment_.photoId.equal(v.id)).build().use { it.count() })
     }
 
     @Test

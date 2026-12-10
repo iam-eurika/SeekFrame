@@ -30,7 +30,7 @@ enum class ModelChoice {
     AUTO,
     /** Only Android's model (ML Kit GenAI on AICore). No app download, but needs a supported phone. */
     SYSTEM,
-    /** Only the bundled LiteRT-LM model. A ~390 MB download that works on any phone. */
+    /** Only the bundled LiteRT-LM model. A ~485 MB download that works on any phone. */
     BUNDLED,
     /**
      * Lite search ([LiteModel]): Mirage reads each picture into words and a small text encoder

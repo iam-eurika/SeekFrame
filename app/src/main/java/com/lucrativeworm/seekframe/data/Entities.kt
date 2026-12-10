@@ -117,7 +117,8 @@ data class PhotoVector(
     var vector: FloatArray? = null,
     var model: String = "",
 ) {
-    override fun equals(other: Any?) = other is PhotoVector && other.id == id
+    // Unsaved rows all have id 0, so they are only equal to themselves.
+    override fun equals(other: Any?) = this === other || (other is PhotoVector && id != 0L && other.id == id)
     override fun hashCode() = id.hashCode()
 }
 
@@ -138,7 +139,8 @@ data class VideoMoment(
     var vector: FloatArray? = null,
     var model: String = "",
 ) {
-    override fun equals(other: Any?) = other is VideoMoment && other.id == id
+    // Unsaved rows all have id 0, so they are only equal to themselves.
+    override fun equals(other: Any?) = this === other || (other is VideoMoment && id != 0L && other.id == id)
     override fun hashCode() = id.hashCode()
 }
 
