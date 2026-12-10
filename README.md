@@ -4,8 +4,8 @@ An Android photo and video gallery with on-device AI search. Type what you remem
 "receipt from the hardware store"), jump to the moment in a video where it was seen or heard,
 circle something in a photo to find more like it, read QR
 codes, and copy text straight out of pictures. **Nothing leaves the phone**: every model runs
-locally, and the network is used only to download the search model once, to preview a QR
-link when you tap it, and to ask GitHub once a day whether a newer version is out (which you can
+locally, and the network is used only to download the search model once (and, if you want spoken
+words in videos searchable, a speech model), to preview a QR link when you tap it, and to ask GitHub once a day whether a newer version is out (which you can
 turn off in Settings). The usage logging that ML Kit and MediaPipe bring along (Google's
 datatransport, which posts to `firebaselogging.googleapis.com`) is cut off in the manifest: its
 only backend is unregistered, so whatever they log is dropped on the phone.
@@ -13,8 +13,8 @@ only backend is unregistered, so whatever they log is dropped on the phone.
 **No internet required: it works utterly offline.** Once the model is on the phone (or straight
 away if Android's own copy is used), you can switch on airplane mode and everything still works:
 browsing, indexing, text search, similar photos, circle to search, QR detection and copying
-text. The only thing that ever needs a connection is the optional link preview when you tap a QR
-code.
+text. After that, only optional extras need a connection: the link preview when you tap a QR
+code, update checks, and downloading another model if you choose one.
 
 > **Work in progress:** video indexing isn't working yet. Videos browse and play normally, but
 > searching inside them (what's seen or heard) is still being worked on.
@@ -90,7 +90,7 @@ Text works the same way: long-press words in a photo to select them, then copy.
 - **Filter** the library to photos, videos or both, newest or oldest first.
 
 ### Videos
-> Video indexing isn't working yet; the two search features below are still in progress.
+> Video indexing isn't working yet; the search features below are still in progress.
 
 - Videos sit in the grid with their duration, using a frame as the thumbnail (Coil video).
 - The viewer plays them with Media3 ExoPlayer: one shared player for the current page, poster
@@ -106,6 +106,16 @@ Text works the same way: long-press words in a photo to select them, then copy.
   photos; it only decides whether videos get these clip vectors. It's asked once before the
   first download, because Android's own copy can't hear: with it on, Auto uses the downloaded
   model instead.
+- **Search what's said** (opt-in, with sound search on): speech-to-text writes down the words
+  spoken in each video, so "happy birthday" finds the moment someone says it. Every word you type
+  must be in the same utterance, and these matches rank above ones that are only similar in
+  meaning. Settings → Spoken words picks the engine:
+  - **Android's speech model** through ML Kit GenAI, on supported phones with Android 12 or
+    higher. Android downloads and updates it.
+  - **Vosk's small English model**, a one-time download of about 41 MB from alphacephei.com that
+    works on any phone.
+  - **Auto** uses Android's model where the phone offers it, otherwise Vosk. **Off** deletes the
+    transcripts.
 
 ### AI search
 - **Text search** across the whole library with **EmbeddingGemma 2** (740M: text, images,
@@ -119,6 +129,9 @@ Text works the same way: long-press words in a photo to select them, then copy.
 - **Snap**: take a photo with the system camera and circle-search with it.
 - Results use a similarity band relative to the best match rather than a fixed cut-off, since
   cross-modal scores are low in absolute terms.
+- **Why it matched**: each result tile has a strength badge (Strong, Good or Loose, or Said for
+  spoken words). Slide a result up in the viewer and *Why it's here* explains the match, with its
+  rank and, for speech, the words that were said.
 
 ### Photos as information
 - **QR codes** are found in photos with ML Kit's bundled (offline) barcode model, bracketed in
@@ -223,32 +236,66 @@ bundled model, and search, similar photos and circle to search work the same.
 
 ## Architecture
 
+How a photo or video becomes searchable, and how a search finds it:
+
+```mermaid
+flowchart TD
+    sources["MediaStore and picked folders"] -->|"SourceSync"| photo[("Photo")]
+    photo -->|"pending items, newest first"| indexer["Indexer"]
+    indexer -->|"photos"| embedder["Embedder: EmbeddingGemma 2 or lite search"]
+    indexer -->|"videos"| video["VideoIndexer: frames and sound clips"]
+    video --> embedder
+    indexer -->|"speech in videos"| speech["Speech: Android or Vosk"]
+    embedder --> vectors[("PhotoVector and VideoMoment, HNSW")]
+    speech --> words[("AudioText")]
+    query["Typed words, a photo or a circled object"] --> search["SearchEngine"]
+    search <-->|"embed the query"| embedder
+    vectors -->|"nearest neighbours"| search
+    words -->|"exact words"| search
+    search --> results["Ranked results"]
+```
+
+The cylinders are ObjectBox entities in one on-device database. The UI and the background
+worker share the same `Indexer` and `Embedder`, provided as singletons by Hilt.
+
 ```
 app/src/main/java/com/lucrativeworm/seekframe/
-├── GalleryApp.kt          Application + hand-rolled dependency graph (no DI framework)
+├── GalleryApp.kt          Hilt application; gives WorkManager Hilt's worker factory
+├── AppStartup.kt          Work that starts with the process: speech model check, auto backup
 ├── MainActivity.kt        Root composable, permissions, back stack (Viewing / Circling / Configuring)
+├── di/
+│   ├── AppModule.kt       Hilt bindings: database, app-wide scope, Indexer, IndexBackups
+│   └── AppEntryPoint.kt   Graph access where Hilt can't inject (PauseReceiver, device tests)
 ├── data/
-│   ├── Entities.kt        ObjectBox entities: Photo (photos + videos), Folder, and the two
-│   │                      HNSW-indexed vector boxes PhotoVector and VideoMoment (frame/clip spans)
+│   ├── Entities.kt        ObjectBox entities: Photo (photos + videos), Folder, the two
+│   │                      HNSW-indexed vector boxes PhotoVector and VideoMoment (frame/clip
+│   │                      spans), and AudioText (words spoken in videos)
 │   ├── Db.kt              BoxStore setup, Query → Flow helper
 │   ├── MediaLibrary.kt    MediaStore → ObjectBox mirror and change observer
 │   ├── FolderLibrary.kt   SAF folder sources, sync, de-dupe, delete
+│   ├── SourceSync.kt      Syncs the media library and picked folders together
 │   ├── IndexBackup.kt     Search index ⇄ portable .aigi file, matched to photos by path
 │   ├── IndexBackups.kt    Backup folder, dated backups (newest 5 kept), auto backup, restore
 │   ├── PhotoDetails.kt    EXIF / metadata loader for the details panel
+│   ├── ExifDates.kt       When a photo was taken, from its EXIF
 │   └── LinkPreview.kt     On-tap link preview for QR codes
 ├── ml/
 │   ├── ModelStore.kt      Picks/downloads EmbeddingGemma 2 (system or the downloaded 740M
 │   │                      file, resumable) and holds the sound-search choice
 │   ├── SystemModel.kt     ML Kit GenAI Embeddings on AICore
 │   ├── Embedder.kt        Thread-safe, fair-mutex wrapper over every model
+│   ├── EmbedderLoader.kt  Loads the chosen model once per process; re-queues photos on a switch
 │   ├── DeviceTier.kt      Whether to recommend lite search on this phone
 │   ├── lite/              Lite search: Mirage (JNI), Unigram tokenizer, text encoder,
 │   │                      description builder
 │   ├── Indexer.kt         Pending-item pass with thermal/interaction throttling
 │   ├── VideoIndexer.kt    Video → VideoMoments: changed frames, and non-silent stretches as
 │   │                      frames + sound clips, resumable
-│   ├── SearchEngine.kt    Text, similar-photo and image queries over photos and video moments
+│   ├── Speech.kt          Spoken words in videos → AudioText, with the engine the user chose
+│   ├── GoogleSpeech.kt    Android's speech model through ML Kit GenAI
+│   ├── VoskSpeech.kt      Vosk's offline recogniser, the fallback
+│   ├── SearchEngine.kt    Text, similar-photo and image queries over photos and video moments,
+│   │                      plus exact spoken words
 │   ├── Images.kt          Bounded ARGB_8888 decode shared by the ML pipelines
 │   ├── Segmenter.kt       MagicTouch interactive segmenter
 │   ├── Lift.kt            Gesture classification, cutout, hole filling, query framing
@@ -257,23 +304,32 @@ app/src/main/java/com/lucrativeworm/seekframe/
 │   └── TextScanner.kt     Offline text recognition, words in reading order
 ├── work/
 │   └── IndexWorker.kt     WorkManager worker, IndexScheduler triggers, PauseReceiver
+├── update/
+│   └── Updater.kt         Daily GitHub release check, verified APK download, install hand-off
 └── ui/
     ├── GalleryViewModel.kt, CircleViewModel.kt
     ├── screens/           Welcome, Gallery, Viewer, CircleSearch, Settings
     ├── components/        Peek, Selection, PeriodScrubber, PhotoInfo, QrViews, TextSelect,
     │                      VideoViews, FilterSheet, SoundsSheet, Sources, IndexScheduleSheet,
-    │                      Primitives, Glyphs, Shared
+    │                      ModelLoading, UpdateSheet, Primitives, Glyphs, Shared
     └── theme/Theme.kt     Palette, type and motion tokens
+
+app/src/main/cpp/          Lite search's native code, built as one library (seekframe_lite)
+├── cactus_jni.cpp         JNI bridge to Cactus's runtime, for Mirage
+├── minilm_jni.cpp         JNI bridge to the text encoder
+└── minilm/                The int8 MiniLM text encoder: ONNX file reader and ARM NEON kernels
 ```
 
 ### Key libraries
 | Purpose | Library |
 |---|---|
 | UI | Jetpack Compose (Foundation, Animation), Coil 3 (+ coil-video for frames) |
+| Dependency injection | Hilt (+ androidx.hilt for WorkManager and ViewModels) |
 | Video playback | Media3 ExoPlayer |
 | Storage / vector search | ObjectBox 6 (HNSW) via kapt |
 | Embeddings | ML Kit GenAI Embedding, MediaPipe Tasks Retrieval, LiteRT-LM |
 | Lite search | Cactus runtime (Mirage), own int8 MiniLM encoder in C++ (text) |
+| Speech-to-text | ML Kit GenAI Speech Recognition, Vosk |
 | Segmentation | MediaPipe Tasks Vision (Interactive Segmenter) |
 | QR / text | ML Kit Barcode Scanning, ML Kit Text Recognition (bundled) |
 | Background | WorkManager |
@@ -313,6 +369,48 @@ adb push mirage.cact seekframe-minilm-int8.onnx seekframe-minilm-vocab.tsv /data
 - On emulators the LiteRT GPU path is avoided because the software "GPU" is slower than
   XNNPack on CPU.
 
+## Tests and CI
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+- **Unit tests** (`app/src/test`) run on the JVM with Robolectric and MockK. They cover indexing,
+  search, backups, the lite tokenizer and descriptions, and the updater's version checks.
+- **On-device tests** (`app/src/androidTest`) cover the ObjectBox store, the vision models and
+  app launch. Run them with `./gradlew connectedDebugAndroidTest` and a phone or emulator
+  attached; CI doesn't run them.
+- **CI** (`.github/workflows/release-ci.yml`) runs the unit tests on pull requests and on pushes
+  to `main`. Pushes to `main` also build the release APKs, and a `v*` tag publishes signed ones
+  as a GitHub release with `SHA256SUMS.txt`.
+
+### Comparing video indexing
+
+`VideoEmbeddingComparisonTest` measures ways of giving a video to the downloaded EmbeddingGemma 2:
+single frames (what the app does), 2-frame and 5-frame clips, and the whole video as one input. It
+reports how often a search finds the right video and opens it at the right time, and what indexing
+costs. It needs a phone, a folder of your own videos, and a `queries.tsv` in that folder with
+tab-separated lines:
+
+```
+# video	from	to	search
+beach.mp4	0:12	0:18	someone jumping into the water
+```
+
+Every video in the folder takes part, so add some that match nothing. If the debug app hasn't
+downloaded the model, push it to `/data/local/tmp/aigallery/` first.
+
+```bash
+adb shell mkdir -p /data/local/tmp/aigallery/videos
+adb push my-videos/. /data/local/tmp/aigallery/videos/
+./gradlew installDebug installDebugAndroidTest
+adb shell am instrument -w -e class com.lucrativeworm.seekframe.ml.VideoEmbeddingComparisonTest \
+  com.lucrativeworm.seekframe.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Use these commands rather than `connectedDebugAndroidTest`, which uninstalls the debug app when it
+finishes, along with its index and downloaded model.
+
 ## Updates
 
 Once a day, on opening, the app asks GitHub for the latest release. If it's newer than the
@@ -329,9 +427,9 @@ The app's version comes from the git tag: tag `v1.3.0` builds `versionName 1.3.0
 
 | Permission | Why |
 |---|---|
-| `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED` (`READ_EXTERNAL_STORAGE` ≤ API 32) | Read the photo library (full or selected) |
+| `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_VISUAL_USER_SELECTED` (`READ_EXTERNAL_STORAGE` ≤ API 32) | Read the photo and video library (full or selected) |
 | `ACCESS_MEDIA_LOCATION` | Show where a photo was taken in its details |
-| `INTERNET` | Download the model once; QR link previews on tap; daily update check (optional) |
+| `INTERNET` | Download the search model once, and the speech model if chosen; QR link previews on tap; daily update check (optional) |
 | `REQUEST_INSTALL_PACKAGES` | Hand a downloaded update to Android's installer, which asks you first |
 | `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`, `…_DATA_SYNC`, `…_MEDIA_PROCESSING` | Visible, cancellable background indexing |
 
