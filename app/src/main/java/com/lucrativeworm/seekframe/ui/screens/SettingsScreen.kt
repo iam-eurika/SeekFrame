@@ -686,6 +686,22 @@ private fun systemStatus(s: SystemModelStatus): String = when (s) {
     SystemModelStatus.AVAILABLE -> "Ready on this phone"
 }
 
+/** A track with a sliding thumb; [on] runs 0..1 so it animates with the row's spring. */
+@Composable
+private fun ToggleSwitch(on: Float) {
+    val c = Theme.colors
+    val track = androidx.compose.ui.graphics.lerp(c.inkFaint.copy(alpha = 0.35f), c.safelight, on)
+    val thumb = androidx.compose.ui.graphics.lerp(c.raised, c.onSafelight, on)
+    Box(
+        Modifier.width(48.dp).height(28.dp).clip(CircleShape).background(track).padding(4.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier.padding(start = 20.dp * on.coerceIn(0f, 1f)).size(20.dp).clip(CircleShape).background(thumb),
+        )
+    }
+}
+
 @Composable
 private fun Option(
     title: String,
@@ -700,8 +716,32 @@ private fun Option(
     val t = Theme.type
     // No outline: the fill alone sets the card apart. Unselected cards sit on the sheet's own
     // colour, so they take a faint ink wash instead.
-    val fill by animateColorAsState(if (selected) c.safelightSoft else c.line, tween(200), label = "fill")
+    val isSwitch = role == Role.Switch
+    // A switch says on/off by itself, so its card stays neutral instead of lighting up.
+    val fill by animateColorAsState(if (selected && !isSwitch) c.safelightSoft else c.line, tween(200), label = "fill")
     val dot by animateFloatAsState(if (selected) 1f else 0f, Motion.settle(), label = "dot")
+    if (isSwitch) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .alpha(if (enabled) 1f else 0.45f)
+                .then(if (enabled) Modifier.squish(pressedScale = 0.97f, onClick = onClick) else Modifier)
+                .semantics { this.role = role; this.selected = selected }
+                .clip(RoundedCornerShape(18.dp))
+                .background(fill)
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Txt(title, t.label)
+                Spacer(Modifier.height(4.dp))
+                Txt(body, t.caption, c.inkSoft)
+            }
+            Spacer(Modifier.width(14.dp))
+            ToggleSwitch(dot)
+        }
+        return
+    }
     Row(
         Modifier
             .fillMaxWidth()
