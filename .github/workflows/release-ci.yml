@@ -4,11 +4,13 @@ on:
   push:
     branches:
       - main
+      - develop
     tags:
       - "v*"
   pull_request:
     branches:
       - main
+      - develop
   workflow_dispatch:
 
 concurrency:
@@ -54,7 +56,7 @@ jobs:
   build-release:
     name: Build release APKs
     needs: test
-    # PRs only run the tests; builds happen on main, tags, and manual runs.
+    # PRs only run the tests; builds happen on main, develop, tags, and manual runs.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -155,3 +157,7 @@ jobs:
             SHA256SUMS.txt
           fail_on_unmatched_files: true
           generate_release_notes: true
+          # v1.3.0-beta tags (from develop) are pre-releases: GitHub's "latest release", which
+          # stable installs check, skips them, so only beta installs are offered betas.
+          prerelease: ${{ contains(github.ref_name, '-beta') }}
+          make_latest: ${{ !contains(github.ref_name, '-beta') }}

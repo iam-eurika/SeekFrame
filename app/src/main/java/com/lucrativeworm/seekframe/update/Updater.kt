@@ -33,6 +33,10 @@ import org.json.JSONObject
  *
  * Checks happen at most once a day and only when the user leaves "Check for updates" on. Debug
  * builds never check: they are a different package, so a release APK couldn't update them anyway.
+ *
+ * Two channels: a stable install only looks at GitHub's latest release, which never is a beta. A
+ * beta install (versionName like 1.3.0-beta) looks at the newest of all releases, so it gets the
+ * next beta, and the final release once it's out.
  */
 @Singleton
 class Updater @Inject constructor(
@@ -73,6 +77,8 @@ class Updater @Inject constructor(
     val installedVersion: String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
     }.getOrNull() ?: "?"
+
+    private val onBeta = isBeta(installedVersion)
 
     private val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
     private var download: Job? = null
@@ -181,14 +187,16 @@ class Updater @Inject constructor(
     }
 
     private suspend fun fetchLatest(): Release? = withContext(Dispatchers.IO) {
-        val conn = (URL(LATEST_URL).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(if (onBeta) RELEASES_URL else LATEST_URL).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 15_000
             setRequestProperty("Accept", "application/vnd.github+json")
         }
         try {
             if (conn.responseCode != HttpURLConnection.HTTP_OK) throw IOException("HTTP ${conn.responseCode}")
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val raw = conn.inputStream.bufferedReader().use { it.readText() }
+            // Beta installs get a list: keep the newest usable release from it.
+            val body = if (onBeta) newestOf(raw) ?: return@withContext null else raw
             prefs.edit()
                 .putLong(KEY_LAST_CHECK, System.currentTimeMillis())
                 .putString(KEY_CACHED, body)
@@ -199,10 +207,20 @@ class Updater @Inject constructor(
         }
     }
 
-    /** The latest release's APK for this phone: its own ABI if published, else the universal one. */
+    /** From GitHub's release list, the JSON of the highest version that isn't a draft. */
+    private fun newestOf(list: String): String? = runCatching {
+        val all = org.json.JSONArray(list)
+        (0 until all.length()).map { all.getJSONObject(it) }
+            .filter { !it.optBoolean("draft") && parseRelease(it.toString()) != null }
+            .reduceOrNull { best, o ->
+                if (isNewer(o.getString("tag_name"), best.getString("tag_name"))) o else best
+            }?.toString()
+    }.getOrNull()
+
+    /** The release's APK for this phone: its own ABI if published, else the universal one. */
     private fun parseRelease(json: String): Release? = runCatching {
         val o = JSONObject(json)
-        if (o.optBoolean("draft") || o.optBoolean("prerelease")) return null
+        if (o.optBoolean("draft") || (o.optBoolean("prerelease") && !onBeta)) return null
         val version = o.getString("tag_name").removePrefix("v")
         val assets = o.getJSONArray("assets")
         val apks = (0 until assets.length()).map { assets.getJSONObject(it) }
@@ -307,13 +325,19 @@ class Updater @Inject constructor(
 
     companion object {
         private const val LATEST_URL = "https://api.github.com/repos/iam-eurika/SeekFrame/releases/latest"
+        private const val RELEASES_URL = "https://api.github.com/repos/iam-eurika/SeekFrame/releases?per_page=20"
         private const val CHECK_EVERY_MS = 24L * 60 * 60 * 1000
         private const val KEY_ENABLED = "enabled"
         private const val KEY_LAST_CHECK = "last_check"
         private const val KEY_CACHED = "cached_release"
         private const val KEY_IGNORED = "ignored_version"
 
-        /** "1.10.0" > "1.9.2"; missing parts count as 0, and anything after a '-' is ignored. */
+        fun isBeta(version: String): Boolean = version.contains("-beta")
+
+        /**
+         * "1.10.0" > "1.9.2"; missing parts count as 0. A pre-release comes before its final
+         * release and after the one before: 1.2.0 < 1.3.0-beta < 1.3.0-beta.2 < 1.3.0.
+         */
         fun isNewer(candidate: String, installed: String): Boolean {
             fun parts(v: String) = v.removePrefix("v").substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
             val a = parts(candidate)
@@ -323,7 +347,13 @@ class Updater @Inject constructor(
                 val y = b.getOrElse(i) { 0 }
                 if (x != y) return x > y
             }
-            return false
+            // Same numbers: the final release (no suffix) beats any pre-release, and between two
+            // pre-releases the higher build number wins ("-beta" counts as build 1).
+            fun build(v: String): Int {
+                val suffix = v.substringAfter('-', "")
+                return if (suffix.isEmpty()) Int.MAX_VALUE else Regex("\\d+").find(suffix)?.value?.toIntOrNull() ?: 1
+            }
+            return build(candidate) > build(installed)
         }
     }
 }

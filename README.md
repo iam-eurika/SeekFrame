@@ -381,8 +381,8 @@ adb push mirage.cact seekframe-minilm-int8.onnx seekframe-minilm-vocab.tsv /data
   app launch. Run them with `./gradlew connectedDebugAndroidTest` and a phone or emulator
   attached; CI doesn't run them.
 - **CI** (`.github/workflows/release-ci.yml`) runs the unit tests on pull requests and on pushes
-  to `main`. Pushes to `main` also build the release APKs, and a `v*` tag publishes signed ones
-  as a GitHub release with `SHA256SUMS.txt`.
+  to `main` and `develop`. Those pushes also build the release APKs, and a `v*` tag publishes
+  signed ones as a GitHub release with `SHA256SUMS.txt` (a `-beta` tag as a pre-release).
 
 ### Comparing video indexing
 
@@ -420,8 +420,21 @@ checked against the release's `SHA256SUMS.txt`, then handed to Android's own ins
 Updates shows the installed version, has *Check now*, and turns the daily check off. Debug builds
 never check on their own.
 
-The app's version comes from the git tag: tag `v1.3.0` builds `versionName 1.3.0`,
-`versionCode 10300`. Publishing a release is just pushing a `v*` tag.
+The app's version comes from the git tag. There are two channels:
+
+| Branch | Tag | GitHub release | Who gets it |
+|---|---|---|---|
+| `main` | `v1.3.0` | Latest | Everyone |
+| `develop` | `v1.3.0-beta`, `v1.3.0-beta.2` | Pre-release | Only phones already on a beta |
+
+Publishing is just pushing the tag: stable from `main`, betas from `develop`. A stable install asks
+GitHub for the latest release, which is never a pre-release, so it never sees betas. A beta install
+looks at all releases and takes the highest version, so it gets the next beta and then the final
+release. To join the beta, install a beta APK by hand from its release page.
+
+`versionCode` is the version as `MMmmpp` followed by two digits for the build: betas count up from
+`01`, finals are `99`. So `v1.3.0-beta` is `1030001`, `v1.3.0-beta.2` is `1030002` and `v1.3.0` is
+`1030099`, and a beta can always be updated to its final release.
 
 ## Permissions
 

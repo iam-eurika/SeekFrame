@@ -10,12 +10,14 @@ plugins {
     alias(libs.plugins.objectbox)
 }
 
-// The app's version comes from the release tag (v1.2.0 -> versionName 1.2.0, versionCode 10200),
-// so the in-app update check can compare it with GitHub's latest release. CI tag builds pass the
-// tag via GITHUB_REF_NAME; local builds use the nearest git tag; -PappVersion overrides both.
+// The app's version comes from the release tag (v1.2.0 -> versionName 1.2.0), so the in-app update
+// check can compare it with GitHub's releases. Tags from the develop branch carry a beta suffix
+// (v1.3.0-beta, v1.3.0-beta.2). CI tag builds pass the tag via GITHUB_REF_NAME; local builds use
+// the nearest git tag; -PappVersion overrides both.
 val appVersion: String = run {
     val fromProp = providers.gradleProperty("appVersion").orNull
-    val fromCi = providers.environmentVariable("GITHUB_REF_NAME").orNull?.takeIf { Regex("v\\d+(\\.\\d+)*").matches(it) }
+    val fromCi = providers.environmentVariable("GITHUB_REF_NAME").orNull
+        ?.takeIf { Regex("v\\d+(\\.\\d+)*(-beta(\\.?\\d+)?)?").matches(it) }
     val fromGit = runCatching {
         providers.exec {
             commandLine("git", "describe", "--tags", "--abbrev=0", "--match", "v*")
@@ -24,8 +26,18 @@ val appVersion: String = run {
     }.getOrNull()
     (fromProp ?: fromCi ?: fromGit ?: "0.0.0").removePrefix("v")
 }
-val appVersionCode: Int = appVersion.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-    .let { (it.getOrElse(0) { 0 } * 10_000 + it.getOrElse(1) { 0 } * 100 + it.getOrElse(2) { 0 }).coerceAtLeast(1) }
+// versionCode = MMmmpp then two digits for the build: betas count up from 01, the final release is
+// 99, so 1.3.0-beta (1030001) < 1.3.0-beta.2 (1030002) < 1.3.0 (1030099). Android refuses to
+// install a lower versionCode over a higher one, so this ordering is what lets a beta tester move
+// on to the final release. (Before betas the code was just MMmmpp, e.g. 10502; every new code is
+// larger, so existing installs still update.)
+val appVersionCode: Int = run {
+    val base = appVersion.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+        .let { it.getOrElse(0) { 0 } * 10_000 + it.getOrElse(1) { 0 } * 100 + it.getOrElse(2) { 0 } }
+    val suffix = appVersion.substringAfter('-', "")
+    val build = if (suffix.isEmpty()) 99 else (Regex("\\d+").find(suffix)?.value?.toIntOrNull() ?: 1).coerceIn(1, 98)
+    (base * 100 + build).coerceAtLeast(1)
+}
 
 android {
     namespace = "com.lucrativeworm.seekframe"
