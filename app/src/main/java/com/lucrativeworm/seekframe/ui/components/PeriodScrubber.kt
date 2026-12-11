@@ -122,19 +122,21 @@ fun PeriodScrubber(
         val trackPx = with(density) { (maxHeight - thumbH).toPx() }.coerceAtLeast(1f)
         val thumbHalf = with(density) { thumbH.toPx() / 2f }
 
-        // Years along the track, only while scrubbing, spaced so they never collide.
+        // Every year along the track while scrubbing, each next to where it starts. Where years
+        // crowd together (a busy recent year squeezes the quiet ones before it) they are nudged
+        // apart just enough not to overlap, and spread evenly if there are too many to fit.
+        val minGap = with(density) { 22.dp.toPx() }
+        val years = remember(marks, total, trackPx, thumbHalf) {
+            val starts = marks.distinctBy { it.year }
+            val ideal = starts.map { it.itemIndex.toFloat() / (total - 1).coerceAtLeast(1) * trackPx + thumbHalf }
+            starts.map { it.year } to spreadApart(ideal, minGap, thumbHalf, trackPx + thumbHalf)
+        }
         if (dragging) {
-            val minGap = with(density) { 22.dp.toPx() }
-            var lastY = -minGap
-            var lastYear = Int.MIN_VALUE
-            marks.forEach { m ->
-                if (m.year == lastYear) return@forEach
-                lastYear = m.year
-                val y = m.itemIndex.toFloat() / (total - 1).coerceAtLeast(1) * trackPx + thumbHalf
-                if (y - lastY < minGap) return@forEach
-                lastY = y
+            val (labels, ys) = years
+            labels.forEachIndexed { i, year ->
+                val y = ys[i]
                 Txt(
-                    m.year.toString(), Theme.type.caption, c.inkFaint,
+                    year.toString(), Theme.type.caption, c.inkFaint,
                     modifier = Modifier.align(Alignment.TopEnd).padding(end = 38.dp)
                         .layout { measurable, constraints ->
                             val p = measurable.measure(constraints)
@@ -231,4 +233,19 @@ fun PeriodScrubber(
         }
     }
 
+}
+
+/**
+ * Moves sorted positions [ideal] as little as possible so neighbours are at least [gap] apart and
+ * all lie within [min]..[max]; if they can't fit at that gap they are spaced evenly instead.
+ */
+internal fun spreadApart(ideal: List<Float>, gap: Float, min: Float, max: Float): List<Float> {
+    val n = ideal.size
+    if (n == 0) return emptyList()
+    if (n > 1 && (max - min) / (n - 1) < gap) return List(n) { min + it * (max - min) / (n - 1) }
+    val y = FloatArray(n) { ideal[it].coerceIn(min, max) }
+    for (i in 1 until n) y[i] = maxOf(y[i], y[i - 1] + gap)
+    y[n - 1] = minOf(y[n - 1], max)
+    for (i in n - 2 downTo 0) y[i] = minOf(y[i], y[i + 1] - gap)
+    return y.toList()
 }
