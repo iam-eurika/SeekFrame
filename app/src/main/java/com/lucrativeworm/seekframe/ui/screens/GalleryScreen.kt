@@ -149,7 +149,24 @@ import com.lucrativeworm.seekframe.ui.components.Txt
 import com.lucrativeworm.seekframe.ui.components.lightLeak
 import com.lucrativeworm.seekframe.ui.components.sharedPhoto
 import com.lucrativeworm.seekframe.ui.components.squish
+import com.lucrativeworm.seekframe.ui.components.thumbKey
 import com.lucrativeworm.seekframe.ui.components.thumbRequest
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.geometry.toRect
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.geometry.Size
+import kotlinx.coroutines.coroutineScope
+import coil3.toBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import com.lucrativeworm.seekframe.ui.theme.Motion
 import com.lucrativeworm.seekframe.ui.theme.Theme
 import kotlinx.coroutines.delay
@@ -458,6 +475,16 @@ private fun Library(
     val pinch = remember { mutableFloatStateOf(1f) }
     val liveScale by animateFloatAsState(pinch.floatValue, Motion.settle(), label = "pinch")
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    // Period scrubbing: while the finger is down the grid stays where it is and ScrubPreview draws
+    // the spot under the finger on top of it ([scrubTarget] is that grid index, -1 when idle). On
+    // release the grid lands there once, built from bare ScrubTiles ([scrubbing]), which then become
+    // full PhotoTiles a couple of frames later, after which the preview is lifted.
+    var scrubTarget by remember { mutableIntStateOf(-1) }
+    var scrubbing by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val imageLoader = remember(context) { coil3.SingletonImageLoader.get(context) }
+    val landScope = rememberCoroutineScope()
+    var landing by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     Box(Modifier.fillMaxSize()) {
     LazyVerticalGrid(
@@ -490,7 +517,8 @@ private fun Library(
         state.sections.forEach { section ->
             item(key = "h:${section.key}", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
                 Row(
-                    Modifier.animateItem().fillMaxWidth().padding(start = 13.dp, end = 13.dp, top = 22.dp, bottom = 10.dp),
+                    Modifier.then(if (scrubbing) Modifier else Modifier.animateItem())
+                        .fillMaxWidth().padding(start = 13.dp, end = 13.dp, top = 22.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -510,6 +538,10 @@ private fun Library(
             }
             val base = startIndex.getValue(section.key)
             items(section.photos, key = { it.id }, contentType = { "photo" }) { photo ->
+                if (scrubbing) {
+                    ScrubTile(photo, corner, imageLoader)
+                    return@items
+                }
                 PhotoTile(
                     photo = photo,
                     corner = corner,
@@ -530,7 +562,37 @@ private fun Library(
         }
     }
     // Starts below the floating filter/settings buttons so its handle never slides under them.
-    PeriodScrubber(grid, marks, topInset = top + 52.dp, bottomInset = 150.dp)
+    if (scrubTarget >= 0) {
+        ScrubPreview(
+            target = scrubTarget, sections = state.sections, marks = marks, columns = columns,
+            corner = corner, topPadding = top + 8.dp, loader = imageLoader,
+        )
+    }
+    PeriodScrubber(
+        grid, marks, topInset = top + 52.dp, bottomInset = 150.dp,
+        onScrub = { landing?.cancel(); landing = null; scrubTarget = it },
+        onRelease = { target ->
+            landing?.cancel()
+            landing = landScope.launch {
+                val self = coroutineContext[kotlinx.coroutines.Job]
+                try {
+                    scrubbing = true
+                    grid.requestScrollToItem(target)
+                    // A frame's callbacks run before its layout, so two frames = one full layout.
+                    repeat(2) { withFrameNanos { } }
+                    scrubbing = false
+                    repeat(2) { withFrameNanos { } }
+                } finally {
+                    // A new scrub that cut this landing short owns the preview now.
+                    if (landing === self) {
+                        scrubbing = false
+                        scrubTarget = -1
+                        landing = null
+                    }
+                }
+            }
+        },
+    )
     }
 }
 
@@ -1071,6 +1133,163 @@ fun PhotoTile(
             SelectCheck(selected, Modifier.align(Alignment.TopStart).padding(6.dp))
         }
     }
+}
+
+/**
+ * What the grid would show with [target] at the top, drawn in one Canvas: month headers, tiles in
+ * their tint, and thumbnails that are already in memory or that load once the spot has stayed put
+ * for a moment. Dragging the period scrubber redraws this instead of re-laying the grid out, so it
+ * keeps up with the finger. Geometry mirrors the Library grid (padding, 3dp gaps, header padding).
+ */
+@Composable
+private fun ScrubPreview(
+    target: Int,
+    sections: List<Section>,
+    marks: List<PeriodMark>,
+    columns: Int,
+    corner: Dp,
+    topPadding: Dp,
+    loader: coil3.ImageLoader,
+) {
+    if (sections.isEmpty() || marks.size != sections.size) return
+    val c = Theme.colors
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer(cacheSize = 32)
+    val titleStyle = Theme.type.title.copy(color = c.ink)
+    val countStyle = Theme.type.numeric.copy(color = c.inkFaint)
+    val loaded = remember { mutableStateMapOf<Long, ImageBitmap>() }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val gap = with(density) { 3.dp.toPx() }
+        val headerSide = with(density) { 13.dp.toPx() }
+        val headerTop = with(density) { 22.dp.toPx() }
+        val headerBottom = with(density) { 10.dp.toPx() }
+        val widthPx = constraints.maxWidth.toFloat()
+        val heightPx = constraints.maxHeight.toFloat()
+        val cell = (widthPx - 2 * gap - (columns - 1) * gap) / columns
+        val titleH = remember(titleStyle) { measurer.measure("Ag", titleStyle).size.height }
+        val headerH = headerTop + titleH + headerBottom
+
+        // Lay out the lines from the target down to the bottom of the screen.
+        class Header(val y: Float, val title: TextLayoutResult, val count: TextLayoutResult)
+        class Tile(val photo: Photo, val x: Float, val y: Float)
+        val headers = ArrayList<Header>()
+        val tiles = ArrayList<Tile>()
+        var k = (marks.indexOfLast { it.itemIndex <= target }).coerceAtLeast(0)
+        // Photos are numbered from the header, so a target on the header starts with the header.
+        var row = (target - marks[k].itemIndex - 1).let { if (it < 0) -1 else it - it % columns }
+        var y = with(density) { topPadding.toPx() }
+        while (y < heightPx && k < sections.size) {
+            val section = sections[k]
+            if (row < 0) {
+                headers += Header(y, measurer.measure(section.label, titleStyle, maxLines = 1), measurer.measure("${section.photos.size}", countStyle))
+                y += headerH + gap
+                row = 0
+                continue
+            }
+            for (col in 0 until columns) {
+                val photo = section.photos.getOrNull(row + col) ?: break
+                tiles += Tile(photo, gap + col * (cell + gap), y)
+            }
+            y += cell + gap
+            row += columns
+            if (row >= section.photos.size) { k++; row = -1 }
+        }
+
+        // Thumbnails: whatever is cached now; the rest once the finger rests here for a moment.
+        val ids = tiles.map { it.photo.id }
+        LaunchedEffect(ids) {
+            delay(150)
+            coroutineScope {
+                tiles.forEach { t ->
+                    if (t.photo.id in loaded) return@forEach
+                    launch {
+                        loader.execute(thumbRequest(context, t.photo)).image?.toBitmap()?.asImageBitmap()
+                            ?.let { loaded[t.photo.id] = it }
+                    }
+                }
+            }
+        }
+        val radius = with(density) { androidx.compose.ui.geometry.CornerRadius(corner.toPx()) }
+        val clip = remember { Path() }
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize().background(c.canvas)) {
+            headers.forEach { h ->
+                val baseline = h.y + headerTop + titleH
+                drawText(h.title, topLeft = Offset(headerSide, baseline - h.title.size.height))
+                drawText(h.count, topLeft = Offset(size.width - headerSide - h.count.size.width, baseline - h.count.size.height))
+            }
+            tiles.forEach { t ->
+                val bmp = loaded[t.photo.id]
+                    ?: loader.memoryCache?.get(coil3.memory.MemoryCache.Key(thumbKey(t.photo)))?.image?.toBitmap()?.asImageBitmap()
+                if (bmp == null) {
+                    val tint = if (t.photo.tint != 0) Color(t.photo.tint) else c.sunken
+                    drawRoundRect(tint, Offset(t.x, t.y), Size(cell, cell), radius)
+                    return@forEach
+                }
+                clip.reset()
+                clip.addRoundRect(androidx.compose.ui.geometry.RoundRect(t.x, t.y, t.x + cell, t.y + cell, radius))
+                clipPath(clip) {
+                    // Centre-crop, like ContentScale.Crop.
+                    val scale = maxOf(cell / bmp.width, cell / bmp.height)
+                    val sw = (cell / scale).toInt().coerceIn(1, bmp.width)
+                    val sh = (cell / scale).toInt().coerceIn(1, bmp.height)
+                    drawImage(
+                        bmp,
+                        srcOffset = IntOffset((bmp.width - sw) / 2, (bmp.height - sh) / 2),
+                        srcSize = IntSize(sw, sh),
+                        dstOffset = IntOffset(t.x.toInt(), t.y.toInt()),
+                        dstSize = IntSize(cell.toInt(), cell.toInt()),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The stand-in for [PhotoTile] for the frame the grid lands after a scrub: just the photo's tint and
+ * its thumbnail. A far jump builds a screen of new tiles at once (several screens when it jumps
+ * backwards, since lookahead keeps lines past the old position), and with no shared element, press
+ * handling or badge each of these is cheap. Same memory-cache key as [PhotoTile], so the images match.
+ */
+@Composable
+private fun ScrubTile(photo: Photo, corner: Dp, loader: coil3.ImageLoader) {
+    val context = LocalContext.current
+    val image = remember(photo.id) {
+        mutableStateOf(loader.memoryCache?.get(coil3.memory.MemoryCache.Key(thumbKey(photo)))?.image?.toBitmap()?.asImageBitmap())
+    }
+    LaunchedEffect(photo.id) {
+        if (image.value != null) return@LaunchedEffect
+        delay(150)
+        image.value = loader.execute(thumbRequest(context, photo)).image?.toBitmap()?.asImageBitmap()
+    }
+    val tint = if (photo.tint != 0) Color(photo.tint) else Theme.colors.sunken
+    // One node that only draws: the image is read at draw time, so it arriving costs no recomposition.
+    Spacer(
+        Modifier
+            .aspectRatio(1f)
+            .drawWithCache {
+                val radius = androidx.compose.ui.geometry.CornerRadius(corner.toPx())
+                val clip = Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(size.toRect(), radius)) }
+                onDrawBehind {
+                    val bmp = image.value
+                    if (bmp == null) {
+                        drawRoundRect(tint, cornerRadius = radius)
+                    } else clipPath(clip) {
+                        // Centre-crop, like ContentScale.Crop.
+                        val k = maxOf(size.width / bmp.width, size.height / bmp.height)
+                        val sw = (size.width / k).toInt().coerceIn(1, bmp.width)
+                        val sh = (size.height / k).toInt().coerceIn(1, bmp.height)
+                        drawImage(
+                            bmp,
+                            srcOffset = IntOffset((bmp.width - sw) / 2, (bmp.height - sh) / 2),
+                            srcSize = IntSize(sw, sh),
+                            dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                        )
+                    }
+                }
+            },
+    )
 }
 
 /** Two chasing arrows on a dark chip: this item hasn't been indexed ("synced") yet. */

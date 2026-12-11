@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +52,10 @@ data class PeriodMark(val itemIndex: Int, val label: String, val year: Int)
  * A fast-scroll handle on the right edge. It appears while the library scrolls; grab it (or
  * press anywhere along the edge while it's showing) and drag to fly through the months, with a
  * bubble naming the period under your thumb and years marked along the track.
+ *
+ * While a finger holds the handle the grid itself is not moved: [onScrub] gets the grid index under
+ * the finger every time it changes (the caller draws a cheap preview of that spot), and [onRelease]
+ * gets the one to land on. Re-laying a big grid out at a new spot every frame is far too slow.
  */
 @Composable
 fun PeriodScrubber(
@@ -59,6 +64,8 @@ fun PeriodScrubber(
     topInset: Dp,
     bottomInset: Dp,
     modifier: Modifier = Modifier,
+    onScrub: (Int) -> Unit,
+    onRelease: (Int) -> Unit,
 ) {
     val c = Theme.colors
     val density = LocalDensity.current
@@ -85,8 +92,18 @@ fun PeriodScrubber(
             (grid.firstVisibleItemIndex.toFloat() / span).coerceIn(0f, 1f)
         }
     }
-    val fraction = if (dragging) dragFraction else scrollFraction
+    // After letting go the grid takes a few frames to land; until then the handle stays put.
+    var landing by remember { mutableStateOf(false) }
+    LaunchedEffect(landing) {
+        if (landing) {
+            repeat(4) { withFrameNanos { } }
+            landing = false
+        }
+    }
+    val fraction = if (dragging || landing) dragFraction else scrollFraction
     val markList by rememberUpdatedState(marks)
+    val scrubTo by rememberUpdatedState(onScrub)
+    val releaseAt by rememberUpdatedState(onRelease)
     fun markAt(f: Float): PeriodMark {
         val target = (f * (total - 1)).roundToInt()
         return markList.lastOrNull { it.itemIndex <= target } ?: markList.first()
@@ -138,40 +155,38 @@ fun PeriodScrubber(
                     if (!shown) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        var lastJumpAt = 0L
                         var lastTarget = -1
-                        fun jump(y: Float, force: Boolean = false) {
+                        fun jump(y: Float) {
                             val f = ((y - thumbHalf) / trackPx).coerceIn(0f, 1f)
                             val before = markAt(dragFraction)
                             dragFraction = f
                             val newPeriod = markAt(f) != before
                             if (newPeriod) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                            // Re-laying out a big library at a new spot is the expensive part, so
-                            // the grid follows at most every ~120 ms (or on a new month); the
-                            // handle and bubble follow the finger on every frame regardless.
                             val target = (f * (total - 1)).roundToInt()
-                            val now = android.os.SystemClock.uptimeMillis()
-                            if (target != lastTarget && (force || newPeriod || now - lastJumpAt > 120)) {
-                                grid.requestScrollToItem(target)
+                            if (target != lastTarget) {
+                                scrubTo(target)
                                 lastTarget = target
-                                lastJumpAt = now
                             }
                         }
                         down.consume()
                         dragging = true
                         dragFraction = scrollFraction
                         haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                        jump(down.position.y)
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            change.consume()
-                            jump(change.position.y)
+                        try {
+                            jump(down.position.y)
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                change.consume()
+                                jump(change.position.y)
+                            }
+                        } finally {
+                            // Land exactly where the finger let go (also if the gesture was cut short).
+                            releaseAt((dragFraction * (total - 1)).roundToInt())
+                            landing = true
+                            dragging = false
                         }
-                        // Land exactly where the finger let go.
-                        grid.requestScrollToItem((dragFraction * (total - 1)).roundToInt())
-                        dragging = false
                     }
                 },
         )
