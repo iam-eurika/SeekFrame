@@ -11,7 +11,7 @@ plugins {
 }
 
 // The app's version comes from the release tag (v1.2.0 -> versionName 1.2.0), so the in-app update
-// check can compare it with GitHub's releases. Tags from the develop branch carry a beta suffix
+// check can compare it with GitHub's releases. Tags from the development branch carry a beta suffix
 // (v1.3.0-beta, v1.3.0-beta.2). CI tag builds pass the tag via GITHUB_REF_NAME; local builds use
 // the nearest git tag; -PappVersion overrides both.
 val appVersion: String = run {
