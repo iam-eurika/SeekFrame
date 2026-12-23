@@ -78,6 +78,28 @@ class LibraryGroupingTest {
     }
 
     @Test
+    fun `deleted photos leave their month, and an emptied month goes`() {
+        val sections = groupByMonth(library, ZoneOffset.UTC, now = YearMonth.of(2026, 11)).without(setOf(1L, 3L))
+        assertEquals(listOf("2026-11", "2026-03", "2024-07"), sections.map { it.key })
+        assertEquals(listOf(2L, 4, 5), sections.flatMap { it.photos }.map { it.id })
+    }
+
+    @Test
+    fun `the tapped photo still opens after others were deleted`() {
+        fun opened(index: Int, vararg deleted: Long): Long {
+            val ids = deleted.toSet()
+            return library.filterNot { it.id in ids }[indexWithout(library, index, ids)].id
+        }
+        assertEquals(4L, opened(3))
+        assertEquals(4L, opened(3, 1))
+        assertEquals(4L, opened(3, 1, 2, 5))
+        // The tapped one is itself gone: the next one left, or the last.
+        assertEquals(4L, opened(2, 3))
+        assertEquals(4L, opened(4, 5))
+        assertEquals(0, indexWithout(library, 2, library.map { it.id }.toSet()))
+    }
+
+    @Test
     fun `search query emptiness`() {
         assertTrue(SearchInput.Query().isEmpty)
         assertTrue(SearchInput.Query(text = "   ").isEmpty)

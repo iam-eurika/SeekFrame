@@ -50,6 +50,8 @@ import com.lucrativeworm.seekframe.ui.CircleViewModel
 import com.lucrativeworm.seekframe.ui.GalleryViewModel
 import com.lucrativeworm.seekframe.ui.SearchInput
 import com.lucrativeworm.seekframe.ui.SearchUi
+import com.lucrativeworm.seekframe.ui.indexWithout
+import com.lucrativeworm.seekframe.ui.without
 import com.lucrativeworm.seekframe.ui.components.LocalNavScope
 import com.lucrativeworm.seekframe.ui.components.LocalSharedScope
 import com.lucrativeworm.seekframe.ui.screens.BackupActions
@@ -229,7 +231,11 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
         }
     }
 
-    val sections by vm.sections.collectAsStateWithLifecycle()
+    // Photos deleted this session: gone from the grid and any open viewer right away, rather than
+    // when the next library sync notices.
+    var deletedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val storedSections by vm.sections.collectAsStateWithLifecycle()
+    val sections = remember(storedSections, deletedIds) { storedSections.without(deletedIds) }
     // Not delegated: both tick while indexing, and reading them here would recompose all of Root.
     val unsynced = vm.unsynced.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
@@ -295,8 +301,6 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
     // Multi-select in the library and search results: share or delete many photos at once.
     var selection by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var confirmDelete by remember { mutableStateOf<List<Photo>?>(null) }
-    // Photos deleted this session, so an open viewer drops them right away.
-    var deletedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var pendingTrash by remember { mutableStateOf<List<Photo>>(emptyList()) }
     // Media-library photos go to the system trash (recoverable), via Android's own confirmation.
     val trash = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
@@ -500,7 +504,8 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                     LaunchedEffect(photos.isEmpty()) { if (photos.isEmpty() && top == target) pop() }
                     ViewerScreen(
                         photos = photos,
-                        startIndex = target.index,
+                        // The list may have been made before some of its photos were deleted.
+                        startIndex = remember(target, deletedIds) { indexWithout(target.photos, target.index, deletedIds) },
                         seekTo = target.seekTo,
                         marks = target.marks,
                         why = target.why,

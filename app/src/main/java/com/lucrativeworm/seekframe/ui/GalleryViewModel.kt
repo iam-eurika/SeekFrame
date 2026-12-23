@@ -99,6 +99,28 @@ data class LibraryFilter(val kind: MediaKind = MediaKind.ALL, val sort: SortOrde
 /** A month of photos, pre-grouped off the main thread so the grid only lays out. */
 data class Section(val key: String, val label: String, val photos: List<Photo>)
 
+/** These months minus the photos in [ids]; a month left with none goes too. */
+internal fun List<Section>.without(ids: Set<Long>): List<Section> {
+    if (ids.isEmpty()) return this
+    return mapNotNull { s ->
+        val kept = s.photos.filterNot { it.id in ids }
+        when (kept.size) {
+            0 -> null
+            s.photos.size -> s
+            else -> s.copy(photos = kept)
+        }
+    }
+}
+
+/**
+ * Where the photo at [index] ends up once those in [ids] are taken out of [photos]. If it was
+ * taken out itself, the next one that's left (or the last).
+ */
+internal fun indexWithout(photos: List<Photo>, index: Int, ids: Set<Long>): Int {
+    val left = photos.count { it.id !in ids }
+    return photos.take(index).count { it.id !in ids }.coerceAtMost((left - 1).coerceAtLeast(0))
+}
+
 /** [photos] arrive newest first from the database. */
 internal fun applyFilter(photos: List<Photo>, f: LibraryFilter): List<Photo> {
     val kept = when (f.kind) {
