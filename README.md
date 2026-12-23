@@ -416,7 +416,9 @@ finishes, along with its index and downloaded model.
 Once a day, on opening, the app asks GitHub for the latest release. If it's newer than the
 installed version, a sheet offers **Download update** or **Ignore** (Ignore skips that version
 until a newer one comes out). The download is the APK for this phone's ABI (or the universal one),
-checked against the release's `SHA256SUMS.txt`, then handed to Android's own installer. Settings →
+checked against the release's `SHA256SUMS.txt`. It downloads while you keep using the app, with
+progress at the top of the home screen; when it's done, **Install** there hands it to Android's own
+installer. Settings →
 Updates shows the installed version, has *Check now*, and turns the daily check off. Debug builds
 never check on their own.
 

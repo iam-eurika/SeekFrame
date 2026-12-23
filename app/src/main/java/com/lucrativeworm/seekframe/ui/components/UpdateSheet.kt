@@ -4,8 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -27,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,41 +45,30 @@ import com.lucrativeworm.seekframe.ui.theme.Motion
 import com.lucrativeworm.seekframe.ui.theme.Theme
 
 /**
- * "A new version is ready." Offers the release's APK for this phone with Download or Ignore;
- * while downloading it shows progress and Cancel, then hands off to Android's installer.
+ * "A new version is ready." Offers the release's APK for this phone with Download or Ignore.
+ * Download closes the sheet; progress and the install step live in [UpdateProgress] on home.
  * Ignore skips that version for good; tapping outside only hides the sheet until next launch.
  */
 @Composable
 fun UpdateSheet(
-    state: Updater.State,
+    release: Updater.Release?,
     installed: String,
     onDownload: () -> Unit,
     onIgnore: () -> Unit,
-    onCancel: () -> Unit,
-    onInstall: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val c = Theme.colors
     val t = Theme.type
-    val visible = state !is Updater.State.Idle
+    val visible = release != null
     // Keep the last content on screen while the sheet slides away.
-    var last by remember { mutableStateOf(state) }
-    if (visible) last = state
+    var last by remember { mutableStateOf(release) }
+    if (release != null) last = release
     val shown = last
-    val release = when (shown) {
-        is Updater.State.Available -> shown.release
-        is Updater.State.Downloading -> shown.release
-        is Updater.State.Ready -> shown.release
-        is Updater.State.Failed -> shown.release
-        Updater.State.Idle -> null
-    }
-    val downloading = shown is Updater.State.Downloading
-    val dismiss = if (downloading) ({}) else onDismiss
 
-    BackHandler(enabled = visible && !downloading, onBack = onDismiss)
+    BackHandler(enabled = visible, onBack = onDismiss)
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(visible, enter = fadeIn(tween(200)), exit = fadeOut(tween(160))) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).pointerInput(downloading) { detectTapGestures { dismiss() } })
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).pointerInput(Unit) { detectTapGestures { onDismiss() } })
         }
         AnimatedVisibility(
             visible,
@@ -92,14 +84,14 @@ fun UpdateSheet(
                     .navigationBarsPadding()
                     .padding(horizontal = 22.dp, vertical = 20.dp),
             ) {
-                if (release == null) return@Column
-                Txt("SeekFrame ${release.version} is available", t.title, c.ink)
+                if (shown == null) return@Column
+                Txt("SeekFrame ${shown.version} is available", t.title, c.ink)
                 Spacer(Modifier.height(8.dp))
                 Txt(
-                    "You have $installed. The update is a ${mb(release.apkBytes)} download from GitHub. Your photos, search data and settings stay as they are.",
+                    "You have $installed. The update is a ${mb(shown.apkBytes)} download from GitHub. You can keep using the app while it downloads. Your photos, search data and settings stay as they are.",
                     t.body, c.inkSoft,
                 )
-                val notes = remember(release.notes) { cleanNotes(release.notes) }
+                val notes = remember(shown.notes) { cleanNotes(shown.notes) }
                 if (notes.isNotBlank()) {
                     Spacer(Modifier.height(14.dp))
                     Box(
@@ -107,46 +99,108 @@ fun UpdateSheet(
                             .background(c.sunken).verticalScroll(rememberScrollState()).padding(14.dp),
                     ) { Txt(notes, t.caption, c.inkSoft) }
                 }
-
-                when (shown) {
-                    is Updater.State.Downloading -> {
-                        Spacer(Modifier.height(18.dp))
-                        val fraction = if (shown.total > 0) (shown.bytes.toFloat() / shown.total).coerceIn(0f, 1f) else 0f
-                        val shownFraction by animateFloatAsState(fraction, tween(250), label = "update")
-                        Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(c.sunken)) {
-                            Box(Modifier.fillMaxHeight().fillMaxWidth(shownFraction).clip(CircleShape).background(c.safelight))
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Txt("Downloading… ${mb(shown.bytes)} of ${mb(shown.total)}", t.caption, c.inkSoft)
-                    }
-                    is Updater.State.Failed -> {
-                        Spacer(Modifier.height(12.dp))
-                        Txt(shown.message, t.caption, c.safelight)
-                    }
-                    is Updater.State.Ready -> {
-                        Spacer(Modifier.height(12.dp))
-                        Txt("Downloaded. If Android asks, allow installs from SeekFrame, then come back and tap Install.", t.caption, c.inkSoft)
-                    }
-                    else -> {}
-                }
-
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val (secondary, onSecondary) = if (downloading) "Cancel" to onCancel else "Ignore" to onIgnore
-                    val (primary, onPrimary) = when (shown) {
-                        is Updater.State.Ready -> "Install" to onInstall
-                        is Updater.State.Failed -> "Try again" to onDownload
-                        is Updater.State.Downloading -> null to null
-                        else -> "Download update" to onDownload
-                    }
-                    SheetAction(secondary, primary = false, modifier = Modifier.weight(1f), onClick = onSecondary)
-                    if (primary != null && onPrimary != null) {
-                        SheetAction(primary, primary = true, modifier = Modifier.weight(1f), onClick = onPrimary)
-                    }
+                    SheetAction("Ignore", primary = false, modifier = Modifier.weight(1f), onClick = onIgnore)
+                    SheetAction("Download update", primary = true, modifier = Modifier.weight(1f), onClick = onDownload)
                 }
             }
         }
     }
+}
+
+/**
+ * The app update on home, for whoever draws it. [state] ticks throughout a download, so it's held
+ * as a State and only read by the composables that show it.
+ */
+class HomeUpdate(
+    private val updater: State<Updater.State>,
+    val onDownload: () -> Unit,
+    val onCancel: () -> Unit,
+    val onInstall: () -> Unit,
+    val onDismiss: () -> Unit,
+) {
+    val state: Updater.State get() = updater.value
+
+    /** A few words for the compact header, or null when there's nothing going on. */
+    val brief: String? get() = when (val s = state) {
+        is Updater.State.Downloading -> "Updating ${(s.fraction * 100).toInt()}%"
+        is Updater.State.Ready -> "Update ready"
+        else -> null
+    }
+}
+
+private val Updater.State.Downloading.fraction: Float
+    get() = if (total > 0) (bytes.toFloat() / total).coerceIn(0f, 1f) else 0f
+
+/** The update's download at the top of home: progress, then Install, or Try again if it failed. */
+@Composable
+fun UpdateProgress(update: HomeUpdate, modifier: Modifier = Modifier) {
+    val c = Theme.colors
+    val t = Theme.type
+    val state = update.state
+    val visible = state is Updater.State.Downloading || state is Updater.State.Ready || state is Updater.State.Failed
+    // Keep the last content on screen while the card folds away.
+    var last by remember { mutableStateOf(state) }
+    if (visible) last = state
+    AnimatedVisibility(
+        visible,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut(tween(160)) + shrinkVertically(Motion.glide()),
+    ) {
+        Column(
+            modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.raised)
+                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        ) {
+            val shown = last
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                    when (shown) {
+                        is Updater.State.Downloading -> {
+                            Txt("Downloading SeekFrame ${shown.release.version}", t.label, maxLines = 1)
+                            Txt("${mb(shown.bytes)} of ${mb(shown.total)}", t.caption, c.inkSoft)
+                        }
+                        is Updater.State.Ready -> {
+                            Txt("SeekFrame ${shown.release.version} is ready", t.label, maxLines = 1)
+                            Txt("If Android asks, allow installs from SeekFrame", t.caption, c.inkSoft)
+                        }
+                        is Updater.State.Failed -> {
+                            Txt("The update didn't download", t.label, maxLines = 1)
+                            Txt(shown.message, t.caption, c.safelight)
+                        }
+                        else -> {}
+                    }
+                }
+                when (shown) {
+                    is Updater.State.Ready -> CardAction("Install", update.onInstall)
+                    is Updater.State.Failed -> CardAction("Try again", update.onDownload)
+                    else -> {}
+                }
+                val downloading = shown is Updater.State.Downloading
+                IconButton(
+                    Glyph.Close,
+                    if (downloading) "Cancel update download" else "Dismiss",
+                    tint = c.inkSoft,
+                    onClick = if (downloading) update.onCancel else update.onDismiss,
+                )
+            }
+            if (shown is Updater.State.Downloading) {
+                val fraction by animateFloatAsState(shown.fraction, tween(250), label = "update")
+                Box(Modifier.padding(end = 10.dp, bottom = 10.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(c.sunken)) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).clip(CircleShape).background(c.safelight))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardAction(label: String, onClick: () -> Unit) {
+    val c = Theme.colors
+    Box(
+        Modifier.padding(start = 10.dp).squish(onClick = onClick).clip(CircleShape).background(c.safelight)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+    ) { Txt(label, Theme.type.label, c.onSafelight, maxLines = 1) }
 }
 
 @Composable
@@ -159,7 +213,7 @@ private fun SheetAction(label: String, primary: Boolean, modifier: Modifier, onC
     ) { Txt(label, Theme.type.label, if (primary) c.onSafelight else c.ink) }
 }
 
-private fun mb(bytes: Long): String = if (bytes <= 0) "?" else "%.0f MB".format(bytes / 1_048_576.0)
+private fun mb(bytes: Long): String = "%.0f MB".format(bytes / 1_048_576.0)
 
 /** GitHub's generated notes, minus markdown noise and the trailing changelog link. */
 private fun cleanNotes(md: String): String = md.lines()

@@ -101,7 +101,8 @@ class Updater @Inject constructor(
 
     /** From Settings: always asks, and shows the result even for a version skipped earlier. */
     fun checkNow() {
-        if (_state.value is State.Downloading) return
+        // Already on its way, or waiting to be installed: home shows it.
+        if (_state.value is State.Downloading || _state.value is State.Ready) return
         _lastCheck.value = "Checking…"
         scope.launch {
             val release = runCatching { fetchLatest() }.getOrElse {
@@ -128,34 +129,43 @@ class Updater @Inject constructor(
         _state.value = State.Idle
     }
 
-    /** Hide the sheet for now without skipping the version. */
+    /** Put the offer (or a finished or failed download) away for now without skipping the version. */
     fun dismiss() {
         if (_state.value is State.Downloading) return
         _state.value = State.Idle
     }
 
+    /**
+     * Downloads in the background while the app stays usable; home shows the progress. The
+     * installer isn't opened when it's done, since that would cover whatever the user is doing:
+     * [State.Ready] waits for [install].
+     */
     fun download() {
         val release = current() ?: return
         if (download?.isActive == true) return
+        // Right away, so the sheet closes on the tap rather than once GitHub has answered.
+        _state.value = State.Downloading(release, 0L, release.apkBytes)
         download = scope.launch {
             try {
                 val apk = fetchApk(release)
                 _state.value = State.Ready(release, apk)
-                install()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                // A read that broke because of the cancel isn't a failure to report.
+                ensureActive()
                 _state.value = State.Failed(release, t.message ?: "Download failed")
             }
         }
     }
 
+    /** Stops the download and puts it away; the version is offered again on a later launch. */
     fun cancelDownload() {
         val release = current() ?: return
         download?.cancel()
         download = null
         File(dir, "${release.apkName}.part").delete()
-        _state.value = State.Available(release)
+        _state.value = State.Idle
     }
 
     /** Opens Android's installer. The first time, Android asks to allow installs from this app. */
@@ -275,6 +285,8 @@ class Updater @Inject constructor(
                         bytes += n
                         if (bytes - lastEmit > 512 * 1024) {
                             lastEmit = bytes
+                            // Cancelled during the read: don't bring the progress back.
+                            coroutineContext.ensureActive()
                             _state.value = State.Downloading(release, bytes, total)
                         }
                     }

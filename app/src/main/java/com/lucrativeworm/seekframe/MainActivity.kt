@@ -26,6 +26,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -266,6 +267,17 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
             }
         }
     }
+    // Not delegated either: it ticks throughout a download.
+    val update = updater.state.collectAsStateWithLifecycle()
+    val homeUpdate = remember(update) {
+        com.lucrativeworm.seekframe.ui.components.HomeUpdate(
+            update,
+            onDownload = updater::download,
+            onCancel = updater::cancelDownload,
+            onInstall = updater::install,
+            onDismiss = updater::dismiss,
+        )
+    }
     var columns by rememberSaveable { mutableIntStateOf(3) }
     val stack = remember { mutableStateListOf<Dest>() }
     val top = stack.lastOrNull()
@@ -404,6 +416,7 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                                 chosen = modelChoice == com.lucrativeworm.seekframe.ml.ModelChoice.LITE,
                                 onDownload = { vm.chooseLite(); startDownload() },
                             ) else null,
+                            update = homeUpdate,
                         ),
                         libraryGrid = libraryGrid,
                         results = resultsPosition,
@@ -457,6 +470,15 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                     val speechNow by vm.speech.collectAsStateWithLifecycle()
                     val updatesOn by updater.enabled.collectAsStateWithLifecycle()
                     val updateCheck by updater.lastCheck.collectAsStateWithLifecycle()
+                    val updateStatus by remember {
+                        derivedStateOf {
+                            when (val u = update.value) {
+                                is Updater.State.Downloading -> "Downloading version ${u.release.version}. Progress is on the home screen."
+                                is Updater.State.Ready -> "Version ${u.release.version} is ready to install from the home screen."
+                                else -> null
+                            }
+                        }
+                    }
                     SettingsScreen(
                         state = SettingsUiState(
                             choice, model, system, active, remember(model, fullDownload) { vm.bundledDownloaded() },
@@ -493,7 +515,7 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
                         updates = UpdateSettings(
                             installed = updater.installedVersion,
                             enabled = updatesOn,
-                            status = updateCheck,
+                            status = updateStatus ?: updateCheck,
                             onEnabled = updater::setEnabled,
                             onCheckNow = updater::checkNow,
                         ),
@@ -583,15 +605,14 @@ private fun Root(updater: Updater, vm: GalleryViewModel = hiltViewModel(), circl
     )
 
     // A newer release: offered on the gallery or in Settings, never over another question.
-    val update by updater.state.collectAsStateWithLifecycle()
+    // Only the offer is a sheet; once downloading, it's a card on home and nothing is blocked.
+    val offered by remember { derivedStateOf { (update.value as? Updater.State.Available)?.release } }
     val updateFree = (top == null || top is Configuring) && !soundsVisible && !speechVisible && !scheduleVisible && confirmDelete == null
     com.lucrativeworm.seekframe.ui.components.UpdateSheet(
-        state = if (updateFree) update else Updater.State.Idle,
+        release = if (updateFree) offered else null,
         installed = updater.installedVersion,
         onDownload = updater::download,
         onIgnore = updater::ignore,
-        onCancel = updater::cancelDownload,
-        onInstall = updater::install,
         onDismiss = updater::dismiss,
     )
 

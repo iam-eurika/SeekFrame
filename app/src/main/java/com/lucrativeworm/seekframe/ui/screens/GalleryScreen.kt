@@ -144,7 +144,9 @@ import com.lucrativeworm.seekframe.ui.components.SourceChips
 import com.lucrativeworm.seekframe.ui.components.Glyph
 import com.lucrativeworm.seekframe.ui.components.GlyphIcon
 import com.lucrativeworm.seekframe.ui.components.IconButton
+import com.lucrativeworm.seekframe.ui.components.HomeUpdate
 import com.lucrativeworm.seekframe.ui.components.ProgressRing
+import com.lucrativeworm.seekframe.ui.components.UpdateProgress
 import com.lucrativeworm.seekframe.ui.components.Txt
 import com.lucrativeworm.seekframe.ui.components.lightLeak
 import com.lucrativeworm.seekframe.ui.components.sharedPhoto
@@ -202,6 +204,8 @@ class GalleryUiState(
     private val unsyncedState: androidx.compose.runtime.State<Set<Long>> = androidx.compose.runtime.mutableStateOf(emptySet()),
     /** Lite search, where this phone can run it: offered on the download card. */
     val lite: LiteOffer? = null,
+    /** An app update being downloaded or waiting to be installed, shown at the top of home. */
+    val update: HomeUpdate? = null,
 ) {
     val indexing: Indexer.Progress get() = indexingState.value
     val unsynced: Set<Long> get() = unsyncedState.value
@@ -338,6 +342,7 @@ fun GalleryScreen(
             indexing = state.indexing,
             modelReady = state.model is ModelStore.State.Ready,
             filtered = !state.filter.isDefault,
+            update = state.update,
             onOpenFilter = { filterSheet = true },
             onOpenSettings = onOpenSettings,
         )
@@ -741,6 +746,7 @@ private fun LibraryHeader(
     val indexing = state.indexing
     val model = state.model
     Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 6.dp)) {
+      state.update?.let { UpdateProgress(it, Modifier.padding(horizontal = 13.dp).padding(bottom = 18.dp)) }
       Column(Modifier.padding(horizontal = 13.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Txt("Photos", Theme.type.display, modifier = Modifier.weight(1f))
@@ -1005,6 +1011,7 @@ private fun CompactHeader(
     indexing: Indexer.Progress,
     modelReady: Boolean,
     filtered: Boolean,
+    update: HomeUpdate?,
     onOpenFilter: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -1045,8 +1052,9 @@ private fun CompactHeader(
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Txt("${NumberFormat.getIntegerInstance().format(count)} photos", Theme.type.caption, c.inkSoft)
-                if (modelReady && indexing.remaining > 0) {
+                val updating = update?.brief
+                Txt(updating ?: "${NumberFormat.getIntegerInstance().format(count)} photos", Theme.type.caption, c.inkSoft)
+                if (updating == null && modelReady && indexing.remaining > 0) {
                     Spacer(Modifier.width(8.dp))
                     ProgressRing(indexing.fraction, indexing.running, size = 11.dp, stroke = 1.5.dp)
                 }
