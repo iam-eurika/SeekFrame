@@ -1,5 +1,8 @@
 package com.lucrativeworm.seekframe.ui.screens
 
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import androidx.compose.runtime.snapshotFlow
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -150,16 +153,30 @@ fun SettingsScreen(
     val jump: (Section) -> Unit = { s -> tops[s]?.let { y -> scope.launch { scroll.animateScrollTo(y - nudge) } } }
     val track: (Section) -> Modifier = { s -> Modifier.onGloballyPositioned { tops[s] = it.positionInParent().y.toInt() } }
 
+    // The chips scroll sideways on their own to keep the lit one in view, centred where possible.
+    val chipScroll = rememberScrollState()
+    val chipBounds = remember { mutableStateMapOf<Section, IntRange>() }
+    LaunchedEffect(current) {
+        val chip = snapshotFlow { chipBounds[current].takeIf { chipScroll.viewportSize > 0 } }.filterNotNull().first()
+        chipScroll.animateScrollTo((chip.first + chip.last - chipScroll.viewportSize) / 2)
+    }
+
     Box(Modifier.fillMaxSize().background(c.canvas)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             // Back, then one chip per section. Fixed, so every section is one tap away from anywhere.
             Row(Modifier.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(Glyph.Back, "Back", onClick = onBack)
                 Row(
-                    Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(end = 14.dp),
+                    Modifier.weight(1f).horizontalScroll(chipScroll).padding(end = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    sections.forEach { s -> JumpChip(s, selected = s == current) { jump(s) } }
+                    sections.forEach { s ->
+                        val bounds = Modifier.onGloballyPositioned {
+                            val x = it.positionInParent().x.toInt()
+                            chipBounds[s] = x..x + it.size.width
+                        }
+                        JumpChip(s, selected = s == current, modifier = bounds) { jump(s) }
+                    }
                 }
             }
             Column(Modifier.weight(1f).verticalScroll(scroll)) {
@@ -555,12 +572,12 @@ private fun SectionBreak() {
 
 /** Top-bar shortcut to a section; filled while that section is on screen. */
 @Composable
-private fun JumpChip(section: Section, selected: Boolean, onClick: () -> Unit) {
+private fun JumpChip(section: Section, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = Theme.colors
     val fill by animateColorAsState(if (selected) c.safelightSoft else c.raised, tween(200), label = "chip")
     val ink by animateColorAsState(if (selected) c.safelight else c.inkSoft, tween(200), label = "chipInk")
     Row(
-        Modifier
+        modifier
             .squish(pressedScale = 0.92f, onClick = onClick)
             .semantics { role = Role.Tab; this.selected = selected }
             .clip(RoundedCornerShape(50))
